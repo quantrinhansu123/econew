@@ -12,7 +12,7 @@ export const DEV_API_PORT = (() => {
 export const DEV_API_ORIGIN = `http://127.0.0.1:${DEV_API_PORT}`;
 
 /** Backend Render mặc định (production) — override bằng VITE_API_URL trên Vercel nếu đổi service. */
-export const DEFAULT_PRODUCTION_API_URL = 'https://econew.onrender.com/api/v1';
+export const DEFAULT_PRODUCTION_API_URL = 'https://econew-sg.onrender.com/api/v1';
 
 /** Base URL cho mọi request API (dev proxy hoặc production). */
 export function resolveApiBaseUrl(): string {
@@ -35,12 +35,9 @@ export function resolveApiBaseUrl(): string {
 export function connectionErrorMessage(): string {
   if (import.meta.env.DEV) {
     return (
-      `Không kết nối được server local. Chạy \`cd server && npm run dev\`, ` +
+      `Không kết nối được server local. Chạy \`cd server && pnpm dev\`, ` +
       `đợi dòng "API listening on http://127.0.0.1:${DEV_API_PORT}/..." rồi refresh (Ctrl+F5).`
     );
   }
-  return (
-    'Không kết nối được API backend (Render). Free tier có thể sleep ~30–60s lần đầu — thử refresh lại. ' +
-    `Kiểm tra ${DEFAULT_PRODUCTION_API_URL.replace('/api/v1', '/api/v1/health')} phải trả JSON ok:true.`
-  );
+  return 'Không kết nối được hệ thống. Vui lòng thử lại.';
 }

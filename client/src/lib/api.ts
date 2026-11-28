@@ -3,6 +3,7 @@ import { connectionErrorMessage, DEV_API_ORIGIN, DEV_API_PORT, resolveApiBaseUrl
 type RequestOptions = Omit<RequestInit, 'body'> & {
   body?: unknown;
   token?: string | null;
+  responseType?: 'blob';
 };
 
 type RefreshResponse = {
@@ -18,8 +19,8 @@ export class ApiError extends Error {
   status: number;
   payload: unknown;
 
-  constructor(status: number, message: string, payload: unknown) {
-    super(message);
+  constructor(status: number, message: string, payload: unknown, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
@@ -31,9 +32,10 @@ const CONNECTION_ERROR = connectionErrorMessage();
 const STATUS_MESSAGES: Record<number, string> = {
   401: 'Phiên đăng nhập hết hạn hoặc chưa đăng nhập. Vui lòng đăng nhập lại.',
   403: 'Bạn không có quyền thực hiện thao tác này.',
-  404: 'Không tìm thấy API. Kiểm tra backend NestJS đang chạy (npm run dev trong thư mục server).',
-  502: 'Không kết nối được backend. Chạy `cd server && npm run dev`, đợi dòng "API listening..." rồi thử lại.',
-  503: 'Backend tạm thời không khả dụng.',
+  404: 'Không tìm thấy yêu cầu này trên hệ thống.',
+  502: 'Hệ thống tạm thời không phản hồi. Vui lòng thử lại.',
+  503: 'Hệ thống tạm thời không khả dụng. Vui lòng thử lại.',
+  504: 'Hệ thống phản hồi quá thời gian chờ. Vui lòng thử lại.',
 };
 
 export const API_BASE_URL = resolveApiBaseUrl();
@@ -124,12 +126,11 @@ async function readResponsePayload(response: Response): Promise<unknown> {
   } catch {
     const trimmed = text.trimStart();
     if (trimmed.startsWith('<!') || trimmed.startsWith('<html')) {
-      const message =
-        'API trả về HTML thay vì JSON — request không tới NestJS eco-webapp. ' +
-        `Thường do cổng 3000 bị app khác chiếm; eco-webapp dùng cổng ${DEV_API_PORT}. ` +
-        `Chạy: cd server && npm run dev, rồi restart client. Kiểm tra ${DEV_API_ORIGIN}/api/v1/health. ` +
-        `URL hiện tại: ${API_BASE_URL}`;
-      throw new ApiError(response.ok ? 502 : response.status, message, null);
+      const status = response.ok ? 502 : response.status;
+      const message = import.meta.env.DEV
+        ? `API trả về HTML thay vì JSON. Kiểm tra server ở ${DEV_API_ORIGIN}/api/v1/health và URL API hiện tại: ${API_BASE_URL}.`
+        : STATUS_MESSAGES[status] ?? 'Hệ thống trả về phản hồi không hợp lệ. Vui lòng thử lại.';
+      throw new ApiError(status, message, null);
     }
     const plain = enrichPlainTextApiError(response.status, text);
     return { message: plain ?? text.slice(0, 280) };
@@ -139,15 +140,15 @@ async function readResponsePayload(response: Response): Promise<unknown> {
 function enrichPlainTextApiError(status: number, text: string): string | null {
   const trimmed = text.trim();
   if (!/^Cannot (GET|POST|PUT|PATCH|DELETE)\s/i.test(trimmed)) return null;
-  if (status === 404) {
+  if (status === 404 && import.meta.env.DEV) {
     return (
       `${trimmed} — Request không tới NestJS hoặc route chưa có. ` +
-      'Kiểm tra: (1) cd server && npm run dev, log có Mapped .../vendors/active; ' +
+      'Kiểm tra: (1) cd server && pnpm dev, log có Mapped .../vendors/active; ' +
       `(2) mở ${DEV_API_ORIGIN}/api/v1/health phải trả JSON ok:true; ` +
-      `(3) client chạy npm run dev cổng 6060 (proxy /api → ${DEV_API_PORT}).`
+      `(3) client chạy pnpm dev cổng 6060 (proxy /api → ${DEV_API_PORT}).`
     );
   }
-  return trimmed;
+  return STATUS_MESSAGES[status] ?? trimmed;
 }
 
 const normalizeRequestPath = (path: string) => (path.startsWith('/') ? path : `/${path}`);
@@ -171,7 +172,7 @@ const invalidateRelatedCache = (options: RequestOptions) => {
 };
 
 async function performApiRequest<T>(requestPath: string, options: RequestOptions): Promise<T> {
-  const { body, headers, token, ...requestOptions } = options;
+  const { body, headers, token, responseType, ...requestOptions } = options;
   const buildRequest = (accessToken: string | null) => ({
     ...requestOptions,
     headers: {
@@ -188,7 +189,7 @@ async function performApiRequest<T>(requestPath: string, options: RequestOptions
     response = await fetch(`${API_BASE_URL}${requestPath}`, buildRequest(token ?? getStoredAccessToken()));
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    throw new ApiError(0, CONNECTION_ERROR, null);
+    throw new ApiError(0, CONNECTION_ERROR, null, { cause: error });
   }
 
   if (response.status === 401 && requestPath !== '/auth/login' && requestPath !== '/auth/refresh') {
@@ -209,6 +210,11 @@ async function performApiRequest<T>(requestPath: string, options: RequestOptions
     redirectToLogin();
   }
 
+  if (response.ok && responseType === 'blob') {
+    const file = await response.blob();
+    invalidateRelatedCache(options);
+    return file as T;
+  }
   const payload = await readResponsePayload(response);
 
   if (!response.ok) {

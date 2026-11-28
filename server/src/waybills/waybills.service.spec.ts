@@ -68,6 +68,7 @@ const createQueryBuilder = () => {
     setLock: jest.fn().mockReturnThis(),
     getRawOne: jest.fn().mockResolvedValue({ maxSeq: '0' }),
     getRawMany: jest.fn().mockResolvedValue([]),
+    getQueryAndParameters: jest.fn().mockReturnValue(['SELECT id, created_at, current_state FROM waybills', []]),
     getOne: jest.fn().mockResolvedValue(makeWaybill()),
     getMany: jest.fn().mockResolvedValue([makeWaybill()]),
     getCount: jest.fn().mockResolvedValue(1),
@@ -197,9 +198,11 @@ describe('WaybillsService', () => {
       [VendorEntity, vendorsRepository],
       [OrderEntity, transactionOrderRepository],
     ]);
+    const transactionQuery = jest.fn().mockResolvedValue([]);
     dataSource = {
-      transaction: jest.fn(async (callback: (manager: any) => Promise<any>) => callback({
-        query: jest.fn().mockResolvedValue([]),
+      query: transactionQuery,
+      transaction: jest.fn(async (isolationOrCallback, callback = isolationOrCallback) => callback({
+        query: transactionQuery,
         getRepository: (entity: any) => transactionRepositories.get(entity),
       })),
     };
@@ -1983,9 +1986,11 @@ describe('WaybillsService', () => {
       the_tich_m3: 13.8,
     });
     const qb = createQueryBuilder();
-    qb.getMany.mockResolvedValue([waybill]);
+    qb.getMany.mockResolvedValue([]);
     waybillsRepository.createQueryBuilder.mockReturnValue(qb);
-    splitsRepository.find.mockResolvedValue([{
+    waybillsRepository.find.mockResolvedValueOnce([waybill]);
+    dataSource.query.mockResolvedValueOnce([{ total: '1', waybill_id: '1', split_id: 's38', task_state: WaybillStatus.AT_DEST_HUB }]);
+    splitsRepository.find.mockResolvedValueOnce([{
       id: 's38',
       waybill_id: '1',
       trip_id: 't1',
@@ -2015,6 +2020,18 @@ describe('WaybillsService', () => {
     ]);
   });
 
+  it('shares concurrent trip backfills for the same hub and releases the slot afterwards', async () => {
+    const qb = createQueryBuilder();
+    qb.getMany.mockResolvedValue([]);
+    manifestsRepository.createQueryBuilder.mockReturnValue(qb);
+
+    await expect(Promise.all([service.backfillInTransitTripsForHub('1'), service.backfillInTransitTripsForHub('1')]))
+      .resolves.toEqual([0, 0]);
+    expect(qb.getMany).toHaveBeenCalledTimes(1);
+    await service.backfillInTransitTripsForHub('1');
+    expect(qb.getMany).toHaveBeenCalledTimes(2);
+  });
+
   it('getDeliveryTasks đưa xe đang chạy vào bước gọi hẹn trước và vẫn giữ trạng thái chuyến riêng', async () => {
     const waybill = makeWaybill({
       current_state: WaybillStatus.IN_WAREHOUSE,
@@ -2022,9 +2039,11 @@ describe('WaybillsService', () => {
       package_count: 187,
     });
     const qb = createQueryBuilder();
-    qb.getMany.mockResolvedValue([waybill]);
+    qb.getMany.mockResolvedValue([]);
     waybillsRepository.createQueryBuilder.mockReturnValue(qb);
-    splitsRepository.find.mockResolvedValue([{
+    waybillsRepository.find.mockResolvedValueOnce([waybill]);
+    dataSource.query.mockResolvedValueOnce([{ total: '1', waybill_id: '1', split_id: 's46', task_state: WaybillStatus.IN_TRANSIT }]);
+    splitsRepository.find.mockResolvedValueOnce([{
       id: 's46', waybill_id: '1', trip_id: '46', package_count: 60,
       load_status: WaybillSplitLoadStatus.IN_TRANSIT,
       trip: { id: '46', status: TripStatus.IN_TRANSIT, departure_time: new Date('2026-08-08T01:00:00Z'), truck_id: null },
@@ -2041,6 +2060,48 @@ describe('WaybillsService', () => {
         trip_package_count: 60,
       }),
     ]);
+  });
+
+  it('hydrates only the selected task IDs, preserving SQL order and hub permissions', async () => {
+    const scope = createQueryBuilder();
+    waybillsRepository.createQueryBuilder
+      .mockReturnValueOnce(Object.assign(createQueryBuilder(), { getMany: jest.fn().mockResolvedValue([]) }))
+      .mockReturnValueOnce(scope);
+    const waybill = makeWaybill({
+      dest_hub_id: '1', freight_amount: 50000, current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB,
+    });
+    waybillsRepository.find.mockResolvedValueOnce([waybill]);
+    splitsRepository.find.mockResolvedValueOnce([
+      { id: '20', waybill_id: '1', package_count: 1 },
+      { id: '21', waybill_id: '1', package_count: 1 },
+    ]);
+    dataSource.query.mockResolvedValueOnce([
+      { total: '105', waybill_id: '1', split_id: '21', task_state: WaybillStatus.AT_DEST_HUB },
+      { total: '105', waybill_id: '1', split_id: '20', task_state: WaybillStatus.OUT_FOR_DELIVERY },
+    ]);
+
+    const result = await service.getDeliveryTasks({ page: 2, limit: 2 }, warehouse);
+
+    expect(result.meta).toEqual({ total: 105, page: 2, limit: 2, total_pages: 53 });
+    expect(result.items.map((item) => item.task_id)).toEqual(['split:21', 'split:20']);
+    expect(result.items.every((item) => !('freight_amount' in item))).toBe(true);
+    expect(scope.andWhere).toHaveBeenCalledWith('waybill.dest_hub_id IN (:...deliveryHubIds)', { deliveryHubIds: ['1'] });
+    expect(waybillsRepository.find.mock.calls[0][0].where.id).toEqual(In(['1']));
+    expect(splitsRepository.find.mock.calls[0][0].where.id).toEqual(In(['21', '20']));
+    expect(waybillsRepository.find).toHaveBeenCalledTimes(1);
+    expect(splitsRepository.find).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[3, 6], [Number.MAX_VALUE, Number.MAX_SAFE_INTEGER]])('keeps the total for out-of-range delivery page %s', async (page, offset) => {
+    waybillsRepository.createQueryBuilder.mockReturnValue(Object.assign(createQueryBuilder(), { getMany: jest.fn().mockResolvedValue([]) }));
+    dataSource.query.mockResolvedValueOnce([{ total: '5', waybill_id: null, split_id: null, task_state: null }]);
+
+    await expect(service.getDeliveryTasks({ page, limit: 3 }, manager)).resolves.toEqual({
+      items: [], meta: { total: 5, page, limit: 3, total_pages: 2 },
+    });
+    expect(dataSource.query.mock.calls[0][1].at(-1)).toBe(offset);
+    expect(waybillsRepository.find).not.toHaveBeenCalled();
+    expect(splitsRepository.find).not.toHaveBeenCalled();
   });
 
   describe('delivery dispatch plans and edits', () => {

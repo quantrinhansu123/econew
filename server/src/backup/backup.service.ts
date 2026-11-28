@@ -1,15 +1,21 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { DataSource, type EntityManager, type QueryRunner } from 'typeorm';
 import {
   BACKUP_FORMAT,
   BACKUP_VERSION,
   type BackupImportMode,
   type BackupTableMeta,
-  type BackupTablePayload,
   type SupabaseTableBackup,
 } from './backup.types';
 
@@ -29,79 +35,119 @@ const quoteIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 @Injectable()
 export class BackupService {
+  private readonly logger = new Logger(BackupService.name);
+
   constructor(private readonly dataSource: DataSource) {}
 
   async listTables(): Promise<BackupTableMeta[]> {
     const tables = await this.dataSource.query(`
       SELECT c.relname AS name,
-             COALESCE(s.n_live_tup, 0)::bigint AS row_count
+             COALESCE(s.n_live_tup, 0)::bigint AS row_count,
+             ARRAY(
+               SELECT attribute.attname::text
+               FROM pg_constraint constraint_info
+               CROSS JOIN LATERAL unnest(constraint_info.conkey) WITH ORDINALITY AS key_column(number, position)
+               JOIN pg_attribute attribute ON attribute.attrelid = c.oid AND attribute.attnum = key_column.number
+               WHERE constraint_info.conrelid = c.oid AND constraint_info.contype = 'p'
+               ORDER BY key_column.position
+             ) AS primary_key
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
       WHERE n.nspname = 'public'
         AND c.relkind = 'r'
       ORDER BY c.relname
-    `) as Array<{ name: string; row_count: string | number }>;
+    `) as Array<Omit<BackupTableMeta, 'row_count'> & { row_count: string | number }>;
 
-    const result: BackupTableMeta[] = [];
-    for (const table of tables) {
-      if (EXCLUDED_TABLES.has(table.name) || table.name.startsWith('_')) continue;
-      const primaryKey = await this.getPrimaryKey(table.name);
-      result.push({
-        name: table.name,
-        row_count: Number(table.row_count) || 0,
-        primary_key: primaryKey,
-      });
-    }
-    return result;
+    return tables.filter(({ name }) => !EXCLUDED_TABLES.has(name) && !name.startsWith('_'))
+      .map((table) => ({ ...table, row_count: Number(table.row_count) || 0 }));
   }
 
-  async exportTables(tableNames: string[]): Promise<SupabaseTableBackup> {
+  async exportTables(tableNames: string[]): Promise<Readable> {
     const uniqueNames = [...new Set(tableNames.map((name) => name.trim()).filter(Boolean))];
     if (!uniqueNames.length) {
       throw new BadRequestException('Chọn ít nhất một bảng để backup.');
     }
 
-    const allowed = new Set((await this.listTables()).map((table) => table.name));
+    const allowed = new Map((await this.listTables()).map((table) => [table.name, table]));
     const invalid = uniqueNames.filter((name) => !allowed.has(name));
     if (invalid.length) {
       throw new BadRequestException(`Bảng không hợp lệ: ${invalid.join(', ')}`);
     }
 
     const ordered = await this.orderByDependencies(uniqueNames);
-    const tables: BackupTablePayload[] = [];
-    let totalRows = 0;
-
-    for (const name of ordered) {
-      const columns = await this.getColumns(name);
-      const primaryKey = await this.getPrimaryKey(name);
-      const rows = await this.dataSource.query(
-        `SELECT * FROM public.${quoteIdent(name)} ORDER BY ${primaryKey.length ? primaryKey.map(quoteIdent).join(', ') : '1'}`,
-      ) as Record<string, unknown>[];
-
-      totalRows += rows.length;
-      if (totalRows > MAX_EXPORT_ROWS) {
-        throw new PayloadTooLargeException(
-          `Backup vượt quá ${MAX_EXPORT_ROWS.toLocaleString('vi-VN')} dòng. Hãy chọn ít bảng hơn.`,
-        );
+    const tables = ordered.map((name) => allowed.get(name)!);
+    const directory = await mkdtemp(join(tmpdir(), 'eco-backup-'));
+    const file = join(directory, 'backup.json');
+    const cleanup = async () => {
+      try {
+        await rm(file, { force: true });
+        await rmdir(directory);
+      } catch {
+        this.logger.warn('Could not remove the temporary backup file');
       }
+    };
 
-      tables.push({
-        name,
-        primary_key: primaryKey,
-        columns,
-        rows: rows.map((row) => this.serializeRow(row, columns)),
-      });
+    try {
+      const runner = this.dataSource.createQueryRunner();
+      try {
+        await runner.connect();
+        await runner.startTransaction('REPEATABLE READ');
+        await runner.query('SET TRANSACTION READ ONLY');
+        const contents = Readable.from(this.backupChunks(runner, tables), { objectMode: false });
+        await pipeline(contents, createWriteStream(file, { flags: 'wx', mode: 0o600 }));
+        await runner.commitTransaction();
+      } finally {
+        try {
+          if (runner.isTransactionActive) await runner.rollbackTransaction();
+        } finally {
+          await runner.release();
+        }
+      }
+      const download = createReadStream(file);
+      download.once('close', () => { void cleanup(); });
+      return download;
+    } catch (error) {
+      await cleanup();
+      throw error;
     }
+  }
 
-    return {
+  private async *backupChunks(runner: QueryRunner, tables: BackupTableMeta[]) {
+    const header: Omit<SupabaseTableBackup, 'tables'> = {
       format: BACKUP_FORMAT,
       version: BACKUP_VERSION,
       source: 'eco-transport',
       schema: 'public',
       exported_at: new Date().toISOString(),
-      tables,
     };
+    yield `${JSON.stringify(header).slice(0, -1)},"tables":[`;
+
+    let totalRows = 0;
+    for (const [index, { name, primary_key }] of tables.entries()) {
+      const columns = await this.getColumns(name, runner);
+      const orderBy = primary_key.length ? primary_key.map(quoteIdent).join(', ') : '1';
+      await runner.query(`DECLARE eco_backup NO SCROLL CURSOR FOR SELECT * FROM public.${quoteIdent(name)} ORDER BY ${orderBy}`);
+      const table = JSON.stringify({ name, primary_key, columns });
+      yield `${index === 0 ? '' : ','}${table.slice(0, -1)},"rows":[`;
+      let firstRow = true;
+      for (;;) {
+        const rows: Record<string, unknown>[] = await runner.query(`FETCH FORWARD ${BATCH_SIZE} FROM eco_backup`);
+        totalRows += rows.length;
+        if (totalRows > MAX_EXPORT_ROWS) {
+          throw new PayloadTooLargeException(`Backup vượt quá ${MAX_EXPORT_ROWS.toLocaleString('vi-VN')} dòng. Hãy chọn ít bảng hơn.`);
+        }
+        for (const row of rows) {
+          const json = JSON.stringify(this.serializeRow(row, columns));
+          yield firstRow ? json : `,${json}`;
+          firstRow = false;
+        }
+        if (rows.length < BATCH_SIZE) break;
+      }
+      await runner.query('CLOSE eco_backup');
+      yield ']}';
+    }
+    yield ']}';
   }
 
   async importBackup(
@@ -143,7 +189,7 @@ export class BackupService {
         const table = byName.get(name);
         if (!table) continue;
 
-        const liveColumns = await this.getColumns(name);
+        const liveColumns = await this.getColumns(name, manager);
         const liveColumnSet = new Set(liveColumns);
         const columns = table.columns.filter((column) => liveColumnSet.has(column));
         if (!columns.length) {
@@ -212,31 +258,13 @@ export class BackupService {
     return { imported_tables: ordered, inserted, updated, skipped };
   }
 
-  private async getColumns(tableName: string): Promise<string[]> {
-    const rows = await this.dataSource.query(
+  private async getColumns(tableName: string, connection: EntityManager | QueryRunner): Promise<string[]> {
+    const rows = await connection.query(
       `
       SELECT column_name
       FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = $1
       ORDER BY ordinal_position
-      `,
-      [tableName],
-    ) as Array<{ column_name: string }>;
-    return rows.map((row) => row.column_name);
-  }
-
-  private async getPrimaryKey(tableName: string): Promise<string[]> {
-    const rows = await this.dataSource.query(
-      `
-      SELECT kcu.column_name
-      FROM information_schema.table_constraints tc
-      JOIN information_schema.key_column_usage kcu
-        ON tc.constraint_name = kcu.constraint_name
-       AND tc.table_schema = kcu.table_schema
-      WHERE tc.table_schema = 'public'
-        AND tc.table_name = $1
-        AND tc.constraint_type = 'PRIMARY KEY'
-      ORDER BY kcu.ordinal_position
       `,
       [tableName],
     ) as Array<{ column_name: string }>;

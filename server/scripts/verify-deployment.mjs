@@ -5,7 +5,7 @@ const expected = process.argv[2] || execFileSync('git', ['rev-parse', 'HEAD'], {
   encoding: 'utf8',
   cwd: new URL('..', import.meta.url),
 }).trim();
-const healthUrl = process.argv[3] || 'https://econew.onrender.com/api/v1/health';
+const healthUrl = process.argv[3] || 'https://econew-sg.onrender.com/api/v1/health';
 
 try {
   const response = await fetch(healthUrl, {

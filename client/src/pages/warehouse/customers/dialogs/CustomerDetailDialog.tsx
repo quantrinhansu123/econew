@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import CashFundSelect from '../../../../components/finance/CashFundSelect';
 import { DayPicker } from '../../../../components/ui/DayPicker';
 import { ApiError, apiRequest } from '../../../../lib/api';
+import { loadRemainingPages } from '../../../../lib/loadRemainingPages';
 import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmountInput } from '../../../../lib/formatMoney';
 import { specialGoodsLabels } from '../../../../lib/waybillSpecialGoods';
 import type { AuthUserProfile } from '../../../login/types';
@@ -149,16 +150,8 @@ async function loadAllCustomerBills(customerCode: string, scope?: CustomerBillSc
 
   const total = inventoryTotalFromResponse(firstResponse, firstItems.length);
   const totalPages = Math.max(1, Math.ceil(total / CUSTOMER_BILL_PAGE_SIZE));
-  const allItems = [...firstItems];
-  for (let page = 2; page <= totalPages; page += 4) {
-    const pageNumbers = Array.from(
-      { length: Math.min(4, totalPages - page + 1) },
-      (_, index) => page + index,
-    );
-    const responses = await Promise.all(pageNumbers.map(requestPage));
-    responses.forEach((response) => allItems.push(...normalizeInventoryList(response)));
-  }
-  const items = dedupeWaybills(allItems);
+  const remaining = await loadRemainingPages(totalPages, async (page) => normalizeInventoryList(await requestPage(page)));
+  const items = dedupeWaybills([...firstItems, ...remaining]);
   return { items, total: Math.max(total, items.length) };
 }
 
@@ -172,18 +165,11 @@ async function loadAllCustomerCashVouchers(customerCode: string) {
     `/waybills/cash-vouchers?ma_kh=${encodeURIComponent(customerCode)}&limit=${CUSTOMER_BILL_PAGE_SIZE}&page=${page}`,
   );
   const firstResponse = await requestPage(1);
-  const allItems = [...(firstResponse.items ?? [])];
-  const total = Number(firstResponse.meta?.total ?? allItems.length);
+  const firstItems = firstResponse.items ?? [];
+  const total = Number(firstResponse.meta?.total ?? firstItems.length);
   const totalPages = Math.max(1, Math.ceil(total / CUSTOMER_BILL_PAGE_SIZE));
-  for (let page = 2; page <= totalPages; page += 4) {
-    const pageNumbers = Array.from(
-      { length: Math.min(4, totalPages - page + 1) },
-      (_, index) => page + index,
-    );
-    const responses = await Promise.all(pageNumbers.map(requestPage));
-    responses.forEach((response) => allItems.push(...(response.items ?? [])));
-  }
-  return allItems;
+  const remaining = await loadRemainingPages(totalPages, async (page) => (await requestPage(page)).items ?? []);
+  return [...firstItems, ...remaining];
 }
 
 export default function CustomerDetailDialog({ customer, loading, initialTab = 'chi-tiet', billScope, onClose, onEdit }: Props) {

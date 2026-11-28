@@ -28,7 +28,7 @@ describe('API request sharing and reference cache', () => {
     vi.stubGlobal('window', { location: { pathname: '/', origin: 'http://localhost' }, dispatchEvent: vi.fn() });
     vi.stubGlobal('fetch', fetchMock);
   });
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
   it('shares concurrent GETs but reloads financial data after they settle', async () => {
     const pending = deferred();
@@ -129,6 +129,39 @@ describe('API request sharing and reference cache', () => {
     const aborted = new DOMException('Aborted', 'AbortError');
     fetchMock.mockRejectedValueOnce(aborted);
     await expect(apiRequest('/hubs/active', { signal: controller.signal })).rejects.toBe(aborted);
+  });
+
+  it('preserves the fetch failure without guessing a production outage cause', async () => {
+    vi.stubEnv('DEV', false);
+    const failure = new TypeError('Failed to fetch');
+    fetchMock.mockRejectedValueOnce(failure);
+    const { apiRequest } = await import('./api');
+    await expect(apiRequest('/waybills/delivery-tasks')).rejects.toMatchObject({
+      status: 0,
+      message: 'Không kết nối được hệ thống. Vui lòng thử lại.',
+      cause: failure,
+    });
+  });
+
+  it('keeps the upstream status when production returns a gateway error page', async () => {
+    vi.stubEnv('DEV', false);
+    fetchMock.mockResolvedValueOnce(new Response('<!doctype html><p>Unavailable</p>', { status: 503 }));
+    const { apiRequest } = await import('./api');
+    await expect(apiRequest('/waybills/inventory/trip-lines')).rejects.toMatchObject({
+      status: 503,
+      message: 'Hệ thống tạm thời không khả dụng. Vui lòng thử lại.',
+    });
+  });
+
+  it('returns a download as bytes and still parses API error responses', async () => {
+    const body = '{"format":"supabase-table-backup"}';
+    fetchMock.mockResolvedValueOnce(new Response(body, { headers: { 'Content-Type': 'application/json' } }));
+    fetchMock.mockResolvedValueOnce(json({ message: 'Backup too large' }, 413));
+    const { apiRequest } = await import('./api');
+    const options = { method: 'POST', responseType: 'blob' as const };
+    const file = await apiRequest<Blob>('/backup/export', options);
+    expect(await file.text()).toBe(body);
+    await expect(apiRequest('/backup/export', options)).rejects.toMatchObject({ status: 413, message: 'Backup too large' });
   });
 
   it('does not reuse failed requests, custom headers, or POSTs', async () => {

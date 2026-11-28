@@ -23,7 +23,7 @@ export default function AdminBackupPage() {
   const [tables, setTables] = useState<BackupTableMeta[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [keyword, setKeyword] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(isDirector);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
@@ -31,23 +31,30 @@ export default function AdminBackupPage() {
   const [importMode, setImportMode] = useState<BackupImportMode>('upsert');
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadTables = async () => {
+  const loadTables = async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      const rows = await apiRequest<BackupTableMeta[]>('/backup/tables');
+      const rows = await apiRequest<BackupTableMeta[]>('/backup/tables', { signal });
+      if (signal?.aborted) return;
       setTables(rows);
       setSelected(new Set(rows.map((row) => row.name)));
     } catch (requestError) {
+      if (signal?.aborted) return;
       setError(requestError instanceof ApiError ? requestError.message : 'Không tải được danh sách bảng.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isDirector) void loadTables();
-    else setLoading(false);
+    if (!isDirector) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => { void loadTables(controller.signal); }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [isDirector]);
 
   const filtered = useMemo(() => {
@@ -91,12 +98,13 @@ export default function AdminBackupPage() {
     setError('');
     setMessage('');
     try {
-      const payload = await apiRequest<SupabaseTableBackup>('/backup/export', {
+      const blob = await apiRequest<Blob>('/backup/export', {
         method: 'POST',
         body: { tables: [...selected] },
+        responseType: 'blob',
       });
 
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      if (!blob.size || !/^application\/json(?:;|$)/i.test(blob.type)) throw new ApiError(502, 'File backup trả về không hợp lệ.', null);
       const url = URL.createObjectURL(blob);
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const anchor = document.createElement('a');

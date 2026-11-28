@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../../lib/api';
+import { loadRemainingPages } from '../../../lib/loadRemainingPages';
 import { getStoredAuthUser } from '../../../lib/authUser';
 import type { IncomingTrip, IncomingTripListResponse } from './types';
 import { isInTransitTrip, MANAGER_ROLES, POLLING_INTERVAL_MS } from './incomingTripUtils';
@@ -23,6 +24,7 @@ export function useIncomingTrips(options?: { source?: IncomingTripsSource }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
 
   const updateTrip = useCallback((tripId: string | number, patch: Partial<IncomingTrip>) => {
     setTrips((current) => current.map((trip) => (
@@ -30,27 +32,22 @@ export function useIncomingTrips(options?: { source?: IncomingTripsSource }) {
     )));
   }, []);
 
-  const fetchOverview = useCallback(async () => {
+  const fetchOverview = useCallback(async (signal: AbortSignal) => {
     const loadPage = (page: number) => apiRequest<IncomingTripListResponse | IncomingTrip[]>(
-      `/trips/incoming-overview?page=${page}&limit=100`,
+      `/trips/incoming-overview?page=${page}&limit=100`, { signal },
     );
     const firstResponse = await loadPage(1);
     const firstPage = normalizeList(firstResponse);
     const total = normalizeTotal(firstResponse, firstPage.length);
     const pageCount = Math.max(1, Math.ceil(total / 100));
-    const remainingResponses = pageCount > 1
-      ? await Promise.all(Array.from({ length: pageCount - 1 }, (_, index) => loadPage(index + 2)))
-      : [];
-    return [
-      ...firstPage,
-      ...remainingResponses.flatMap(normalizeList),
-    ];
+    const remaining = await loadRemainingPages(pageCount, async (page) => normalizeList(await loadPage(page)), signal);
+    return [...firstPage, ...remaining];
   }, []);
 
-  const fetchExpectedArrivals = useCallback(async () => {
+  const fetchExpectedArrivals = useCallback(async (signal: AbortSignal) => {
     const query = new URLSearchParams({ limit: '100' });
     const response = await apiRequest<IncomingTripListResponse | IncomingTrip[]>(
-      `/trips/expected-arrivals?${query.toString()}`,
+      `/trips/expected-arrivals?${query.toString()}`, { signal },
     );
     return normalizeList(response).filter(isInTransitTrip);
   }, []);
@@ -63,28 +60,44 @@ export function useIncomingTrips(options?: { source?: IncomingTripsSource }) {
       return;
     }
 
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     if (showLoading) setIsLoading(true);
     setError('');
     try {
       const data = source === 'overview'
-        ? await fetchOverview()
-        : await fetchExpectedArrivals();
+        ? await fetchOverview(controller.signal)
+        : await fetchExpectedArrivals(controller.signal);
+      if (controller.signal.aborted) return;
       setTrips(data);
       setUpdatedAt(new Date());
     } catch (err) {
+      if (controller.signal.aborted) return;
       setTrips([]);
       setError(err instanceof ApiError ? err.message : 'Không thể tải danh sách chuyến xe.');
     } finally {
-      setIsLoading(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setIsLoading(false);
+      }
+      controller.abort();
     }
   }, [fetchExpectedArrivals, fetchOverview, isManagerPlus, source, userHubId]);
 
   useEffect(() => {
     const initialLoadId = window.setTimeout(() => void fetchIncomingTrips(true), 0);
-    const intervalId = window.setInterval(() => void fetchIncomingTrips(false), POLLING_INTERVAL_MS);
+    const refreshIfVisible = () => {
+      if (!document.hidden && !activeRequest.current) void fetchIncomingTrips(false);
+    };
+    const intervalId = window.setInterval(refreshIfVisible, POLLING_INTERVAL_MS);
+    document.addEventListener('visibilitychange', refreshIfVisible);
     return () => {
       window.clearTimeout(initialLoadId);
       window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+      activeRequest.current?.abort();
+      activeRequest.current = null;
     };
   }, [fetchIncomingTrips]);
 

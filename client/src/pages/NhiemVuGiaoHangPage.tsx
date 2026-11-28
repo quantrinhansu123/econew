@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { AlertTriangle, Building2, Columns3, CreditCard, Edit, History, Loader2, MapPin, PackageOpen, Phone, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ApiError, apiRequest } from '../lib/api';
+import { loadRemainingPages } from '../lib/loadRemainingPages';
 import { getStoredAuthUser } from '../lib/authUser';
 import UpdateDeliveryStatusDialog from './delivery/last-mile/dialogs/UpdateDeliveryStatusDialog';
 import DeliveryPreparationDialog from './delivery/last-mile/dialogs/DeliveryPreparationDialog';
@@ -89,8 +90,9 @@ export default function NhiemVuGiaoHangPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const historyRequest = useRef(0);
-  const tasksRequest = useRef(0);
-  const refreshTasks = useRef<() => Promise<void>>(async () => {});
+  const tasksAbort = useRef<AbortController | null>(null);
+  const tasksLoadTimer = useRef<number | undefined>(undefined);
+  const refreshTasks = useRef<(() => Promise<void>) | null>(null);
   const dispatchSaving = useRef(false);
   const [dispatchWaybill, setDispatchWaybill] = useState<LastMileWaybill | null>(null);
   const [resourcesHubId, setResourcesHubId] = useState<string | null>(null);
@@ -144,7 +146,11 @@ export default function NhiemVuGiaoHangPage() {
     .map((waybill) => `${waybill.route_code || ''}|${String(waybill.last_mile_license_plate || waybill.last_mile_truck?.bks || waybill.last_mile_truck?.license_plate || waybill.last_mile_vendor_id || waybill.last_mile_driver_id || '').trim().toUpperCase()}`)).size, [displayedWaybills]);
 
   const loadTasks = useCallback(async () => {
-    const request = ++tasksRequest.current;
+    window.clearTimeout(tasksLoadTimer.current);
+    tasksAbort.current?.abort();
+    const controller = new AbortController();
+    tasksAbort.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setError('');
     try {
@@ -153,22 +159,22 @@ export default function NhiemVuGiaoHangPage() {
       if (destHubId) params.set('dest_hub_id', destHubId);
       if (originHubId) params.set('origin_hub_id', originHubId);
       if (paymentType) params.set('payment_type', paymentType);
-      const firstResponse = await apiRequest<ListResponse<LastMileWaybill> | LastMileWaybill[]>(
-        `/waybills/delivery-tasks?${params.toString()}`,
-      );
+      const requestPage = (page: number) => {
+        const pageParams = new URLSearchParams(params);
+        pageParams.set('page', String(page));
+        return apiRequest<ListResponse<LastMileWaybill> | LastMileWaybill[]>(
+          `/waybills/delivery-tasks?${pageParams.toString()}`, { signal },
+        );
+      };
+      const firstResponse = await requestPage(1);
       let items = normalizeList(firstResponse);
       if (!Array.isArray(firstResponse)) {
         const total = firstResponse.meta?.total ?? firstResponse.total ?? items.length;
         const totalPages = firstResponse.meta?.total_pages ?? Math.max(1, Math.ceil(total / 100));
-        if (totalPages > 1) {
-          const remaining = await Promise.all(Array.from({ length: totalPages - 1 }, async (_, index) => {
-            const nextParams = new URLSearchParams(params);
-            nextParams.set('page', String(index + 2));
-            return apiRequest<ListResponse<LastMileWaybill> | LastMileWaybill[]>(`/waybills/delivery-tasks?${nextParams.toString()}`);
-          }));
-          items = [...items, ...remaining.flatMap(normalizeList)];
-        }
+        const remaining = await loadRemainingPages(totalPages, async (page) => normalizeList(await requestPage(page)), signal);
+        items = [...items, ...remaining];
       }
+      if (signal.aborted) return;
       if (!canPrepareDelivery(roleMask) && user?.id) {
         const uid = String(user.id);
         items = items.filter(
@@ -178,25 +184,30 @@ export default function NhiemVuGiaoHangPage() {
             normalizeStatus(w) === 'AT_DEST_HUB',
         );
       }
-      if (tasksRequest.current === request) setWaybills(items);
+      setWaybills(items);
     } catch (err) {
-      if (tasksRequest.current === request) {
+      if (!signal.aborted) {
         setError(err instanceof ApiError ? err.message : 'Không tải được nhiệm vụ giao hàng.');
         setWaybills([]);
       }
     } finally {
-      if (tasksRequest.current === request) setLoading(false);
+      if (tasksAbort.current === controller) {
+        tasksAbort.current = null;
+        controller.abort();
+        setLoading(false);
+      }
     }
   }, [destHubId, keyword, originHubId, paymentType, roleMask, statusFilter, user?.id]);
 
   useLayoutEffect(() => {
-    tasksRequest.current++;
     refreshTasks.current = loadTasks;
-  }, [loadTasks]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => { void loadTasks(); }, 0);
-    return () => window.clearTimeout(timer);
+    tasksLoadTimer.current = window.setTimeout(() => { void loadTasks(); }, 250);
+    return () => {
+      window.clearTimeout(tasksLoadTimer.current);
+      tasksAbort.current?.abort();
+      tasksAbort.current = null;
+      refreshTasks.current = null;
+    };
   }, [loadTasks]);
 
   useEffect(() => {
@@ -234,7 +245,7 @@ export default function NhiemVuGiaoHangPage() {
       if (failureReason) body.failure_reason = failureReason;
       await apiRequest(`/waybills/${statusWaybill.id}/status`, { method: 'PATCH', body });
       setStatusWaybill(null);
-      await refreshTasks.current();
+      await refreshTasks.current?.();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Không cập nhật được trạng thái.');
     } finally {
@@ -259,7 +270,7 @@ export default function NhiemVuGiaoHangPage() {
         split_id: dispatchWaybill.split_id ? String(dispatchWaybill.split_id) : undefined,
       } });
       setDispatchWaybill(null);
-      await refreshTasks.current();
+      await refreshTasks.current?.();
     } catch (err) { setActionError(err instanceof Error ? err.message : 'Không lưu được điều phối.'); }
     finally { dispatchSaving.current = false; setIsSubmitting(false); }
   };
@@ -269,7 +280,7 @@ export default function NhiemVuGiaoHangPage() {
     setIsSubmitting(true); setActionError('');
     try {
       await apiRequest(`/waybills/${preparationWaybill.id}/delivery-preparation`, { method: 'PATCH', body: { status, scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : undefined, reason, note, ready_mode: readyMode } });
-      setPreparationWaybill(null); await refreshTasks.current();
+      setPreparationWaybill(null); await refreshTasks.current?.();
     } catch (err) { setActionError(err instanceof ApiError ? err.message : 'Không lưu được xử lý.'); }
     finally { setIsSubmitting(false); }
   };
@@ -354,9 +365,14 @@ export default function NhiemVuGiaoHangPage() {
           Đang tải nhiệm vụ...
         </div>
       ) : error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-[13px] font-bold text-red-700">
-          <AlertTriangle className="mr-1 inline" size={16} />
-          {error}
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-[13px] font-bold text-red-700">
+          <div role="alert" className="flex items-center gap-2">
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
+            {error}
+          </div>
+          <button type="button" onClick={() => void loadTasks()} className="rounded-lg border border-red-200 bg-white px-3 py-2 hover:bg-red-100">
+            Tải lại nhiệm vụ
+          </button>
         </div>
       ) : !displayedWaybills.length ? (
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-white p-8 text-center">

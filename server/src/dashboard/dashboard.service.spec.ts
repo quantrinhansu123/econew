@@ -34,13 +34,14 @@ const createQueryBuilder = (options: { count?: number; many?: unknown[]; rawMany
     getMany: jest.fn().mockResolvedValue(options.many ?? []),
     getManyAndCount: jest.fn().mockResolvedValue([options.many ?? [], options.count ?? (options.many ?? []).length]),
     getRawMany: jest.fn().mockResolvedValue(options.rawMany ?? []),
+    getQueryAndParameters: jest.fn().mockReturnValue(['SELECT 1', []]),
     getRawOne: jest.fn().mockResolvedValue(options.rawOne ?? {}),
   };
   qb.clone = jest.fn(() => qb);
   return qb;
 };
 
-const createRepository = () => ({ createQueryBuilder: jest.fn(), findOne: jest.fn() });
+const createRepository = () => ({ createQueryBuilder: jest.fn(), findOne: jest.fn(), query: jest.fn() });
 
 const manager = { id: '1', role_mask: Roles.MANAGER, hub_id: null } as UserEntity;
 const director = { id: '2', role_mask: Roles.DIRECTOR, hub_id: null } as UserEntity;
@@ -149,8 +150,10 @@ describe('DashboardService', () => {
   it('getRevenueReport groups by day/hub/payment_type', async () => {
     const qb = createQueryBuilder({ rawMany: [{ group_key: '2026-01-01', total: '2', revenue: '300' }] });
     waybillsRepository.createQueryBuilder.mockReturnValue(qb);
+    waybillsRepository.query.mockResolvedValue([{ total: '7' }]);
     let result = await service.getRevenueReport({ group_by: RevenueGroupBy.DAY }, accountant);
     expect(result.items[0]).toMatchObject({ total_waybills: 2, total_revenue: 300 });
+    expect(result.meta.total).toBe(7);
     await service.getRevenueReport({ group_by: RevenueGroupBy.HUB }, accountant);
     await service.getRevenueReport({ group_by: RevenueGroupBy.PAYMENT_TYPE }, accountant);
     expect(qb.groupBy).toHaveBeenCalled();

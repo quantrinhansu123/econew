@@ -55,6 +55,7 @@ import { VendorEntity } from '../vendors/vendor.entity';
 import { CustomerEntity } from '../customers/customer.entity';
 import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
+import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
 
 type WaybillRecord = WaybillEntity & Record<string, any>;
 type WaybillAuditValue = string | number | boolean | null;
@@ -69,6 +70,7 @@ export interface ReceiverContactSuggestion {
 }
 
 const FINAL_STATUSES = [WaybillStatus.DELIVERED, WaybillStatus.RETURNED, WaybillStatus.CANCELLED];
+const DELIVERY_OR_FINAL_STATUSES = new Set([WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY, ...FINAL_STATUSES]);
 const INVENTORY_STATUSES = [WaybillStatus.RECEIVED, WaybillStatus.IN_WAREHOUSE, WaybillStatus.MANIFEST_CLOSED, WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY];
 const INCOMPLETE_SPLIT_INVENTORY_STATUSES = [...INVENTORY_STATUSES, WaybillStatus.LOADED, WaybillStatus.IN_TRANSIT];
 const ALL_ORDER_LIST_STATUSES = [
@@ -176,6 +178,8 @@ const STATE_TRANSITIONS: Record<string, WaybillStatus[]> = {
 
 @Injectable()
 export class WaybillsService {
+  private readonly activeTripBackfills = new Map<string, Promise<number>>();
+
   constructor(
     @InjectRepository(WaybillEntity) private readonly waybillsRepository: Repository<WaybillEntity>,
     @InjectRepository(WaybillChangeLogEntity) private readonly changeLogsRepository: Repository<WaybillChangeLogEntity>,
@@ -352,92 +356,60 @@ export class WaybillsService {
     await this.activateScheduledDeliveryTasks(currentUser);
     const page = query.page ?? 1;
     const limit = clampPaginationLimit(query.limit, 100);
-    const requestedStatuses = this.parseList(query.status);
-    const includeFinished = requestedStatuses.some(status => [WaybillStatus.DELIVERED, WaybillStatus.RETURNED].includes(status as WaybillStatus));
-    const deliveryTripStatuses = !requestedStatuses.length || requestedStatuses.includes(WaybillStatus.IN_TRANSIT)
-      ? [TripStatus.IN_TRANSIT, TripStatus.ARRIVED, ...(includeFinished ? [TripStatus.COMPLETED] : [])]
-      : [TripStatus.ARRIVED, ...(includeFinished ? [TripStatus.COMPLETED] : [])];
-    const qb = this.waybillsRepository.createQueryBuilder('waybill')
-      .where('waybill.deleted_at IS NULL')
-      .leftJoinAndSelect('waybill.origin_hub', 'origin_hub')
-      .leftJoinAndSelect('waybill.dest_hub', 'dest_hub')
-      .leftJoinAndSelect('waybill.order', 'order')
-      .leftJoinAndSelect('waybill.last_mile_driver', 'last_mile_driver')
-      .leftJoinAndSelect('waybill.last_mile_truck', 'last_mile_truck')
-      .leftJoinAndSelect('waybill.last_mile_vendor', 'last_mile_vendor')
-      .leftJoin('waybill_splits', 'delivery_split', 'delivery_split.waybill_id = waybill.id')
-      .leftJoin('trips', 'delivery_trip', 'delivery_trip.id = delivery_split.trip_id')
-      .andWhere(new Brackets((builder) => builder
-        .where('waybill.current_state IN (:...deliveryStates)', {
-          deliveryStates: [WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY, ...(includeFinished ? [WaybillStatus.DELIVERED, WaybillStatus.RETURNED] : [])],
-        })
-        .orWhere(
-          `(delivery_trip.status IN (:...deliveryTripStatuses)${includeFinished ? '' : ' AND delivery_split.load_status NOT IN (:...finishedSplitStatuses)'})`,
-          {
-            deliveryTripStatuses,
-            finishedSplitStatuses: [WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED],
-          },
-        )))
-      .distinct(true);
-
-    this.applyFilters(qb, { ...query, status: undefined });
-    this.applyHubScope(qb, currentUser);
-    const assignedDeliveryHubIds = getAssignedHubIds(currentUser);
-    if (!isManager(currentUser.role_mask) && !hasRole(currentUser.role_mask, Roles.ACCOUNTANT) && assignedDeliveryHubIds.length) {
-      qb.andWhere('waybill.dest_hub_id IN (:...deliveryHubIds)', { deliveryHubIds: assignedDeliveryHubIds });
-    }
-
-    const waybills = await qb
-      .orderBy('waybill.created_at', 'DESC')
-      .addOrderBy('waybill.id', 'DESC')
-      .getMany();
-    const waybillIds = waybills.map((waybill) => String(waybill.id));
-    const splits = waybillIds.length
-      ? await this.splitsRepository.find({
-        where: { waybill_id: In(waybillIds) },
-        relations: ['trip', 'trip.truck', 'truck'],
-        order: { loading_position: 'ASC', id: 'ASC' },
-      })
-      : [];
-    await this.reconcileTransportStatesForTrips(
-      splits.map((split) => split.trip_id).filter((tripId): tripId is string => Boolean(tripId)),
-    );
-    const activeSplitsByWaybill = splits.reduce<Map<string, WaybillSplitEntity[]>>((map, split) => {
-      if (![TripStatus.IN_TRANSIT, TripStatus.ARRIVED, ...(includeFinished ? [TripStatus.COMPLETED] : [])].includes(split.trip?.status as TripStatus)) return map;
-      if (!includeFinished && [WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(split.load_status)) return map;
-      const rows = map.get(String(split.waybill_id)) ?? [];
-      rows.push(split);
-      map.set(String(split.waybill_id), rows);
-      return map;
-    }, new Map());
-
-    const taskItems = waybills.flatMap((waybill) => {
-      const sanitized = this.sanitize(waybill as WaybillRecord, currentUser);
-      const activeSplits = activeSplitsByWaybill.get(String(waybill.id)) ?? [];
-      if (activeSplits.length) {
-        return activeSplits.map((split) => {
-          const currentState = this.deliveryTaskState(waybill as WaybillRecord, split, split.trip?.status);
-          return {
-            ...this.mapInventoryTripLine(sanitized, split),
-            task_id: `split:${split.id}`,
-            current_state: currentState,
-            status: currentState,
-            trip: split.trip ?? null,
-          };
-        });
+    // Keep the selected IDs, hub scope and hydrated rows in one database snapshot.
+    const { rows, waybills, splits } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const repository = manager.getRepository(WaybillEntity);
+      const scope = repository.createQueryBuilder('waybill')
+        .select('waybill.id', 'id')
+        .addSelect('waybill.created_at', 'created_at')
+        .addSelect('waybill.current_state', 'current_state')
+        .where('waybill.deleted_at IS NULL')
+        .leftJoin('waybill.origin_hub', 'origin_hub')
+        .leftJoin('waybill.dest_hub', 'dest_hub')
+        .leftJoin('waybill.order', 'order');
+      this.applyFilters(scope, { ...query, status: undefined });
+      this.applyHubScope(scope, currentUser);
+      const hubIds = getAssignedHubIds(currentUser);
+      if (!isManager(currentUser.role_mask) && !hasRole(currentUser.role_mask, Roles.ACCOUNTANT) && hubIds.length) {
+        scope.andWhere('waybill.dest_hub_id IN (:...deliveryHubIds)', { deliveryHubIds: hubIds });
       }
-      const currentState = this.getStatus(waybill as WaybillRecord);
-      if (![WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY, ...(includeFinished ? [WaybillStatus.DELIVERED, WaybillStatus.RETURNED] : [])].includes(currentState)) return [];
-      return [{
-        ...this.mapInventoryTripLine(sanitized, null),
-        task_id: `waybill:${waybill.id}`,
-        current_state: currentState,
-        status: currentState,
-      }];
-    }).filter((item) => !requestedStatuses.length || requestedStatuses.includes(String(item.current_state)));
 
-    const total = taskItems.length;
-    const items = taskItems.slice((page - 1) * limit, page * limit);
+      const [sql, parameters] = buildDeliveryTaskPageQuery(scope.getQueryAndParameters(), this.parseList(query.status), page, limit);
+      const rows: DeliveryTaskPageRow[] = await manager.query(sql, parameters);
+      const waybillIds = [...new Set(rows.flatMap((row) => row.waybill_id == null ? [] : [row.waybill_id]))];
+      const splitIds = rows.flatMap((row) => row.split_id == null ? [] : [row.split_id]);
+      const waybills = waybillIds.length ? await repository.find({
+        where: { id: In(waybillIds), deleted_at: IsNull() },
+        relations: ['origin_hub', 'dest_hub', 'order', 'last_mile_driver', 'last_mile_truck', 'last_mile_vendor'],
+      }) : [];
+      const splits = splitIds.length ? await manager.getRepository(WaybillSplitEntity).find({
+        where: { id: In(splitIds) },
+        relations: ['trip', 'trip.truck', 'truck'],
+      }) : [];
+      return { rows, waybills, splits };
+    });
+
+    const waybillById = new Map(waybills.map((waybill) => [waybill.id, this.sanitize(waybill, currentUser)]));
+    const splitById = new Map(splits.map((split) => [split.id, split]));
+    const items = rows.flatMap((row) => {
+      const waybill = row.waybill_id == null ? undefined : waybillById.get(row.waybill_id);
+      const split = row.split_id == null ? null : splitById.get(row.split_id);
+      if (!waybill || split === undefined || row.task_state == null) return [];
+      return [{
+        ...this.mapInventoryTripLine(waybill, split),
+        task_id: split ? `split:${split.id}` : `waybill:${waybill.id}`,
+        current_state: row.task_state,
+        status: row.task_state,
+        ...(split ? { trip: split.trip ?? null } : {}),
+      }];
+    });
+
+    // A list read only repairs waybills loaded for this page. Trip operations still repair the entire trip.
+    const pendingTransportIds = waybills
+      .filter((waybill) => !DELIVERY_OR_FINAL_STATUSES.has(this.getStatus(waybill)))
+      .map((waybill) => waybill.id);
+    await this.reconcileTransportStatesForWaybills(pendingTransportIds);
+    const total = Number(rows[0]?.total ?? 0);
     return {
       items,
       meta: {
@@ -458,11 +430,18 @@ export class WaybillsService {
       where: { trip_id: In(normalizedTripIds) } as any,
     })) ?? [];
     const waybillIds = [...new Set(tripSplits.map((split) => String(split.waybill_id)).filter(Boolean))];
+    return this.reconcileTransportStatesForWaybills(waybillIds);
+  }
+
+  private async reconcileTransportStatesForWaybills(waybillIds: string[]): Promise<number> {
     if (!waybillIds.length) return 0;
 
     const [waybills, allSplits] = await Promise.all([
       this.waybillsRepository.find({ where: { id: In(waybillIds), deleted_at: IsNull() } as any }),
-      this.splitsRepository.find({ where: { waybill_id: In(waybillIds) } as any }),
+      this.splitsRepository.find({
+        select: { waybill_id: true, trip_id: true, package_count: true, load_status: true },
+        where: { waybill_id: In(waybillIds) },
+      }),
     ]);
     const splitsByWaybill = allSplits.reduce<Map<string, WaybillSplitEntity[]>>((map, split) => {
       const waybillId = String(split.waybill_id);
@@ -499,7 +478,7 @@ export class WaybillsService {
     for (const waybill of waybills) {
       const splits = splitsByWaybill.get(String(waybill.id)) ?? [];
       const allocatedPackages = splits.reduce((sum, split) => sum + Number(split.package_count ?? 0), 0);
-      if (!splits.length || allocatedPackages < this.resolveTotalPackages(waybill as WaybillRecord)) continue;
+      if (!splits.some((split) => split.trip_id) || allocatedPackages < this.resolveTotalPackages(waybill as WaybillRecord)) continue;
 
       const splitStatuses = splits.map((split) => split.load_status ?? WaybillSplitLoadStatus.WAITING_LOAD);
       const targetStatus = splitStatuses.every((status) => arrivedOrLater.has(status))
@@ -2725,7 +2704,6 @@ export class WaybillsService {
           split_id: row.split_id,
           expected_arrival_at: row.expected_arrival_at,
         })),
-        group,
         stackDepartureTime,
         {
           driver_name: dto.driver_name,
@@ -2775,6 +2753,20 @@ export class WaybillsService {
   }
 
   async backfillInTransitTripsForHub(hubId?: string) {
+    const key = hubId ?? '';
+    const active = this.activeTripBackfills.get(key);
+    if (active) return active;
+
+    const backfill = this.createMissingTripsForManifests(hubId);
+    this.activeTripBackfills.set(key, backfill);
+    try {
+      return await backfill;
+    } finally {
+      this.activeTripBackfills.delete(key);
+    }
+  }
+
+  private async createMissingTripsForManifests(hubId?: string) {
     const qb = this.manifestsRepository
       .createQueryBuilder('manifest')
       .leftJoin(TripEntity, 'existingTrip', 'existingTrip.manifest_id = manifest.id')
@@ -2791,11 +2783,13 @@ export class WaybillsService {
     for (const manifest of manifests) {
       const manifestLinks = await this.manifestWaybillsRepository.find({
         where: { manifest_id: String(manifest.id) },
+        select: { waybill_id: true },
       });
       const waybillIds = manifestLinks.map((row) => row.waybill_id);
       if (!waybillIds.length) continue;
 
       const splits = await this.splitsRepository.find({
+        select: { id: true, truck_id: true, expected_arrival_at: true },
         where: {
           waybill_id: In(waybillIds),
           load_status: In([WaybillSplitLoadStatus.LOADED, WaybillSplitLoadStatus.DEPARTED]),
@@ -2806,10 +2800,6 @@ export class WaybillsService {
       const truckId = splits.find((split) => split.truck_id)?.truck_id;
       if (!truckId) continue;
 
-      const waybills = await this.waybillsRepository.find({
-        where: { id: In(waybillIds), deleted_at: IsNull() } as any,
-      });
-
       await this.createInTransitTripForStack(
         manifest,
         String(truckId),
@@ -2817,7 +2807,6 @@ export class WaybillsService {
           split_id: split.id,
           expected_arrival_at: split.expected_arrival_at,
         })),
-        waybills.map((waybill) => ({ waybill: waybill as WaybillRecord })),
       );
       created += 1;
     }
@@ -2829,7 +2818,6 @@ export class WaybillsService {
     manifest: ManifestEntity,
     truckId: string | null,
     splitRows: Array<{ split_id: string | number; expected_arrival_at?: Date | string | null }>,
-    _waybillRows: Array<{ waybill: WaybillRecord }>,
     departureTime = new Date(),
     tripDetails: {
       driver_name?: string;

@@ -1,6 +1,5 @@
-import { Body, Controller, Get, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, StreamableFile, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
 import { RequireRoles } from '../auth/decorators/require-roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -25,12 +24,13 @@ export class BackupController {
 
   @Post('export')
   @ApiOperation({ summary: 'Xuất backup JSON định dạng supabase-table-backup' })
-  async export(@Body() dto: ExportBackupDto, @Res({ passthrough: true }) res: Response) {
+  async export(@Body() dto: ExportBackupDto) {
     const backup = await this.backupService.exportTables(dto.tables);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="eco-backup-${stamp}.json"`);
-    return backup;
+    return new StreamableFile(backup, {
+      type: 'application/json; charset=utf-8',
+      disposition: `attachment; filename="eco-backup-${stamp}.json"`,
+    });
   }
 
   @Post('import')

@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, Building2, CalendarDays, ChevronDown, CreditC
 import { clsx } from 'clsx';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest } from '../lib/api';
+import { loadRemainingPages } from '../lib/loadRemainingPages';
 import { formatMoney } from '../lib/formatMoney';
 import { notifyWaybillListChanged, WAYBILL_LIST_CHANGED_EVENT, WAYBILL_LIST_CHANGED_STORAGE_KEY } from '../lib/waybillListSync';
 import { DayPicker } from '../components/ui/DayPicker';
@@ -211,16 +212,8 @@ async function loadAllInventoryRows(
     ?? firstResponse.meta?.total
     ?? firstItems.length;
   const totalPages = Math.max(1, Math.ceil(totalWaybills / EXCEL_EXPORT_PAGE_SIZE));
-  const allItems = [...firstItems];
-
-  for (let page = 2; page <= totalPages; page += 2) {
-    const pageNumbers = Array.from(
-      { length: Math.min(2, totalPages - page + 1) },
-      (_, index) => page + index,
-    );
-    const responses = await Promise.all(pageNumbers.map(requestPage));
-    responses.forEach((response) => allItems.push(...normalizeList(response)));
-  }
+  const remaining = await loadRemainingPages(totalPages, async (page) => normalizeList(await requestPage(page)), signal);
+  const allItems = [...firstItems, ...remaining];
 
   const seen = new Set<string>();
   const uniqueItems = allItems.filter((waybill) => {
@@ -932,7 +925,6 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2">
       {actionError && <Alert message={actionError} tone="red" />}
-      {error && <Alert message={error} tone="red" />}
       {!isAllOrders && filters.ma_kh.trim() && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/5 px-4 py-2.5 text-[13px]">
           <span className="font-medium text-muted-foreground">Lọc theo Mã KH:</span>
@@ -957,13 +949,13 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
           <div className={clsx('grid gap-2 sm:gap-3', canViewPricing ? 'grid-cols-2' : 'grid-cols-1')}>
             <FilterSummaryCard
               label="Tổng đơn (theo bộ lọc)"
-              value={isLoading ? '…' : `${displayedFilterTotals.orderCount.toLocaleString('vi-VN')} đơn`}
+              value={isLoading ? '…' : error ? '—' : `${displayedFilterTotals.orderCount.toLocaleString('vi-VN')} đơn`}
               tone="blue"
             />
             {canViewPricing && (
               <FilterSummaryCard
                 label="Tổng cước phí (theo bộ lọc)"
-                value={isLoading ? '…' : `${displayedFilterTotals.totalFreight.toLocaleString('vi-VN')} đ`}
+                value={isLoading ? '…' : error ? '—' : `${displayedFilterTotals.totalFreight.toLocaleString('vi-VN')} đ`}
                 tone="emerald"
               />
             )}
@@ -974,17 +966,17 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <FilterSummaryCard
             label="Tổng kiện (trang hiện tại)"
-            value={isLoading ? '…' : `${grandTotals.package_count.toLocaleString('vi-VN')} kiện`}
+            value={isLoading ? '…' : error ? '—' : `${grandTotals.package_count.toLocaleString('vi-VN')} kiện`}
             tone="blue"
           />
           <FilterSummaryCard
             label="Tổng cân (trang hiện tại)"
-            value={isLoading ? '…' : `${grandTotals.weight_kg.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} kg`}
+            value={isLoading ? '…' : error ? '—' : `${grandTotals.weight_kg.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} kg`}
             tone="emerald"
           />
           <FilterSummaryCard
             label="Tổng khối (trang hiện tại)"
-            value={isLoading ? '…' : `${grandTotals.volume_m3.toFixed(2)} m³`}
+            value={isLoading ? '…' : error ? '—' : `${grandTotals.volume_m3.toFixed(2)} m³`}
             tone="amber"
           />
         </div>
@@ -1179,7 +1171,16 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
         </div>
 
         <div ref={tableScrollRef} onScroll={() => syncHorizontalRail('table')} className="flex-1 min-h-0 overflow-auto custom-scrollbar">
-          {isLoading ? <StateCard compact icon={<Loader2 className="animate-spin" size={24} />} title="Đang tải dữ liệu" description={isAllOrders ? 'Hệ thống đang lấy danh sách đơn từ API.' : 'Hệ thống đang lấy danh sách vận đơn tồn kho từ API.'} /> : displayedWaybills.length === 0 ? <StateCard compact icon={<Package size={24} />} title={isAllOrders ? 'Không có đơn phù hợp' : 'Chưa có đơn cần chia'} description={isAllOrders ? 'Thử bỏ bớt bộ lọc tìm kiếm hoặc bộ lọc tại tiêu đề cột.' : 'Tất cả đơn tồn kho đã phân hết kiện lên xe, hoặc thử đổi bộ lọc.'} /> : (
+          {isLoading ? (
+            <StateCard compact icon={<Loader2 className="animate-spin" size={24} />} title="Đang tải dữ liệu" description={isAllOrders ? 'Hệ thống đang lấy danh sách đơn từ API.' : 'Hệ thống đang lấy danh sách vận đơn tồn kho từ API.'} />
+          ) : error ? (
+            <StateCard compact icon={<AlertTriangle size={24} aria-hidden="true" />} title="Không tải được danh sách"
+              description={<span role="alert">{error}</span>}
+              action={<button type="button" onClick={() => void loadInventory()} className="rounded-lg border border-border px-3 py-2 text-[13px] font-bold text-primary hover:bg-muted">Tải lại danh sách</button>}
+            />
+          ) : displayedWaybills.length === 0 ? (
+            <StateCard compact icon={<Package size={24} />} title={isAllOrders ? 'Không có đơn phù hợp' : 'Chưa có đơn cần chia'} description={isAllOrders ? 'Thử bỏ bớt bộ lọc tìm kiếm hoặc bộ lọc tại tiêu đề cột.' : 'Tất cả đơn tồn kho đã phân hết kiện lên xe, hoặc thử đổi bộ lọc.'} />
+          ) : (
             <>
               <table
                 className={clsx('hidden md:table border-collapse', isAllOrders ? 'table-fixed text-[12px]' : 'w-full min-w-[1280px] text-left')}
@@ -1301,15 +1302,15 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
 
         <div className="border-t border-border bg-card px-4 py-3 flex items-center justify-between shrink-0">
           <p className="text-[12px] font-bold text-muted-foreground">
-            {displayedWaybills.length} / {totalRows.toLocaleString('vi-VN')} đơn · Trang {filters.page}/{totalPages}
+            {!error && <>{displayedWaybills.length} / {totalRows.toLocaleString('vi-VN')} đơn · Trang {filters.page}/{totalPages}</>}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {advancedList && <button className="text-xs text-primary" onClick={() => { setAdvancedList(false); setColumnFilters({}); setSort({ columnId: 'received_at', direction: 'desc' }); updateFilters({ page: 1 }); }}>Về danh sách phân trang</button>}
             <select aria-label="Số đơn mỗi trang" value={filters.limit} onChange={(event) => updateFilters({ limit: Number(event.target.value) })} className="rounded border border-border p-1 text-xs">
               {[10, 25, 50, 100].map((limit) => <option key={limit} value={limit}>{limit} đơn/trang</option>)}
             </select>
-            <button disabled={isLoading || filters.page <= 1} onClick={() => updateFilters({ page: filters.page - 1 })} className="rounded border border-border px-3 py-1 text-xs disabled:opacity-40">Trước</button>
-            <button disabled={isLoading || filters.page >= totalPages} onClick={() => updateFilters({ page: filters.page + 1 })} className="rounded border border-border px-3 py-1 text-xs disabled:opacity-40">Sau</button>
+            <button disabled={isLoading || Boolean(error) || filters.page <= 1} onClick={() => updateFilters({ page: filters.page - 1 })} className="rounded border border-border px-3 py-1 text-xs disabled:opacity-40">Trước</button>
+            <button disabled={isLoading || Boolean(error) || filters.page >= totalPages} onClick={() => updateFilters({ page: filters.page + 1 })} className="rounded border border-border px-3 py-1 text-xs disabled:opacity-40">Sau</button>
           </div>
         </div>
       </div>
@@ -2527,7 +2528,16 @@ function FilterSummaryCard({ label, value, tone }: { label: string; value: strin
 }
 
 function Alert({ message, tone = 'amber' }: { message: string; tone?: 'amber' | 'red' }) { return <div className={clsx('flex gap-2 rounded-2xl border px-4 py-3 text-[13px] font-bold', tone === 'red' ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800')}><AlertTriangle size={16} className="mt-0.5 shrink-0" />{message}</div>; }
-function StateCard({ icon, title, description, compact = false }: { icon: ReactNode; title: string; description: string; compact?: boolean }) { return <div className={clsx('flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-white text-center', compact ? 'm-5 min-h-[320px] p-6' : 'min-h-[420px] p-8')}><div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">{icon}</div><h3 className="text-base font-black text-foreground">{title}</h3><p className="mt-2 max-w-md text-[13px] leading-6 text-muted-foreground">{description}</p></div>; }
+function StateCard({ icon, title, description, action, compact = false }: { icon: ReactNode; title: string; description: ReactNode; action?: ReactNode; compact?: boolean }) {
+  return (
+    <div className={clsx('flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-white text-center', compact ? 'm-5 min-h-[320px] p-6' : 'min-h-[420px] p-8')}>
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">{icon}</div>
+      <h3 className="text-base font-black text-foreground">{title}</h3>
+      <p className="mt-2 max-w-md text-[13px] leading-6 text-muted-foreground">{description}</p>
+      {action && <div className="mt-3">{action}</div>}
+    </div>
+  );
+}
 
 
 

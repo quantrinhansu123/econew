@@ -104,10 +104,11 @@ export class DashboardService {
     const qb = this.baseWaybillQuery(range, scope);
     this.applyPaymentAndStatus(qb, range);
     this.applyRevenueGrouping(qb, groupBy);
-    const totalRows = await qb.clone().getRawMany();
+    const [groupedSql, parameters] = qb.clone().orderBy().getQueryAndParameters();
+    const [summary] = await this.waybillsRepository.query(`SELECT COUNT(*) AS total FROM (${groupedSql}) AS revenue_groups`, parameters);
     const rows = await qb.offset((page - 1) * limit).limit(limit).getRawMany();
     const items = rows.map((row) => ({ group: row.group_key, total_waybills: Number(row.total ?? 0), total_revenue: Number(row.revenue ?? 0), payment_type: row.payment_type, hub_id: row.hub_id }));
-    return this.paginate(items, totalRows.length, page, limit);
+    return this.paginate(items, Number(summary.total), page, limit);
   }
 
   async getWaybillStatusStats(query: QueryDashboardDto, currentUser: UserEntity) {

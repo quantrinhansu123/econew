@@ -51,11 +51,11 @@ Dấu xanh **Vercel** trên GitHub chỉ xác nhận frontend. Backend Render de
 cd server
 pnpm deploy:verify
 # Hoặc kiểm tra SHA đầy đủ và backend cụ thể:
-pnpm deploy:verify <full-commit-sha> https://econew.onrender.com/api/v1/health
+pnpm deploy:verify <full-commit-sha> https://econew-sg.onrender.com/api/v1/health
 ```
 
 Lệnh chỉ đọc health endpoint, trả exit code 1 nếu backend chưa chạy đúng commit.
-Nếu lệch phiên bản: Render → service `econew` → **Manual Deploy → Deploy latest commit**.
+Nếu lệch phiên bản, mở service `econew-sg` tại Render và chọn **Manual Deploy → Deploy latest commit**.
 Kiểm tra branch `main`, Auto-Deploy được bật và log build/start không lỗi;
 sau khi deploy hoàn tất chạy lại lệnh trên.
 

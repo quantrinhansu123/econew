@@ -20,6 +20,7 @@ import {
 import { clsx } from 'clsx';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../../lib/api';
+import { loadRemainingPages } from '../../../lib/loadRemainingPages';
 import { formatAmountInput, formatMoney, parseAmountInput } from '../../../lib/formatMoney';
 import DraggableScrollTableContainer from '../../../components/ui/DraggableScrollTableContainer';
 import { SearchableSelect } from '../../../components/ui/SearchableSelect';
@@ -215,13 +216,10 @@ const errorMessage = (error: unknown) => (error instanceof ApiError ? error.mess
 async function loadCustomerOptions() {
   const requestPage = (page: number) => apiRequest<Customer[] | CustomerListResponse>(`/customers?page=${page}&limit=100`);
   const first = await requestPage(1);
-  const customers = [...normalizeList(first)];
+  const customers = normalizeList(first);
   const totalPages = Array.isArray(first) ? 1 : first.meta?.total_pages ?? Math.ceil((first.meta?.total ?? customers.length) / 100);
-  for (let page = 2; page <= totalPages; page += 4) {
-    const responses = await Promise.all(Array.from({ length: Math.min(4, totalPages - page + 1) }, (_, index) => requestPage(page + index)));
-    responses.forEach((response) => customers.push(...normalizeList(response)));
-  }
-  return customers;
+  const remaining = await loadRemainingPages(totalPages, async (page) => normalizeList(await requestPage(page)));
+  return [...customers, ...remaining];
 }
 
 function buildQuery(filters: Filters, overrideLimit?: number) {

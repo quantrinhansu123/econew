@@ -1,0 +1,79 @@
+import { TripStatus } from '../common/enums';
+import { WaybillSplitLoadStatus } from './dto/waybill-split-load-status.enum';
+import { WaybillStatus } from './dto/waybill.enums';
+
+export interface DeliveryTaskPageRow {
+  total: string;
+  waybill_id: string | null;
+  split_id: string | null;
+  task_state: WaybillStatus | null;
+}
+
+export function buildDeliveryTaskPageQuery(
+  [scopeSql, scopeParameters]: [string, unknown[]],
+  requestedStatuses: string[],
+  page: number,
+  limit: number,
+): [string, unknown[]] {
+  const finished = [WaybillStatus.DELIVERED, WaybillStatus.RETURNED];
+  const includeFinished = finished.some((status) => requestedStatuses.includes(status));
+  const activeWaybillStates = [WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY, ...(includeFinished ? finished : [])];
+  const arrivedTripStates = [TripStatus.ARRIVED, ...(includeFinished ? [TripStatus.COMPLETED] : [])];
+  const activeTripStates = [TripStatus.IN_TRANSIT, ...arrivedTripStates];
+  const qualifyingTripStates = !requestedStatuses.length || requestedStatuses.includes(WaybillStatus.IN_TRANSIT)
+    ? activeTripStates
+    : arrivedTripStates;
+  const parameters = [...scopeParameters];
+  const bind = (value: unknown) => `$${parameters.push(value)}`;
+  const activeTrips = bind(activeTripStates);
+  const qualifyingTrips = bind(qualifyingTripStates);
+  const activeWaybills = bind(activeWaybillStates);
+  const statuses = bind(requestedStatuses);
+  const pageLimit = bind(limit);
+  const pageOffset = bind(Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER));
+
+  // Keep task state precedence in sync with WaybillsService.deliveryTaskState.
+  const sql = `
+    WITH scoped_waybills AS (${scopeSql}),
+    active_splits AS (
+      SELECT split.id, split.waybill_id, split.loading_position, split.load_status,
+        COALESCE(split.delivery_dispatch <> 'null'::jsonb, false) AS has_dispatch,
+        trip.status AS trip_status
+      FROM scoped_waybills waybill
+      JOIN waybill_splits split ON split.waybill_id = waybill.id
+      JOIN trips trip ON trip.id = split.trip_id
+      WHERE trip.status = ANY(${activeTrips})
+        ${includeFinished ? '' : `AND split.load_status NOT IN ('${WaybillSplitLoadStatus.DELIVERED}', '${WaybillSplitLoadStatus.RETURNED}')`}
+    ),
+    tasks AS (
+      SELECT waybill.id AS waybill_id, waybill.created_at, split.id AS split_id, split.loading_position,
+        CASE
+          WHEN split.id IS NULL THEN waybill.current_state::text
+          WHEN split.load_status = '${WaybillSplitLoadStatus.DELIVERED}' THEN '${WaybillStatus.DELIVERED}'
+          WHEN split.load_status = '${WaybillSplitLoadStatus.RETURNED}' THEN '${WaybillStatus.RETURNED}'
+          WHEN split.trip_status = '${TripStatus.IN_TRANSIT}' THEN '${WaybillStatus.IN_TRANSIT}'
+          WHEN split.load_status = '${WaybillSplitLoadStatus.OUT_FOR_DELIVERY}' THEN '${WaybillStatus.OUT_FOR_DELIVERY}'
+          WHEN NOT split.has_dispatch AND waybill.current_state IN ('${WaybillStatus.OUT_FOR_DELIVERY}', '${WaybillStatus.DELIVERED}', '${WaybillStatus.RETURNED}') THEN waybill.current_state::text
+          ELSE '${WaybillStatus.AT_DEST_HUB}'
+        END AS task_state
+      FROM scoped_waybills waybill
+      LEFT JOIN active_splits split ON split.waybill_id = waybill.id
+      WHERE waybill.current_state = ANY(${activeWaybills}) OR EXISTS (
+        SELECT 1 FROM active_splits qualifying
+        WHERE qualifying.waybill_id = waybill.id AND qualifying.trip_status = ANY(${qualifyingTrips})
+      )
+    ),
+    matching_tasks AS (
+      SELECT * FROM tasks WHERE cardinality(${statuses}::text[]) = 0 OR task_state = ANY(${statuses}::text[])
+    )
+    SELECT totals.total, page.waybill_id, page.split_id, page.task_state
+    FROM (SELECT COUNT(*) AS total FROM matching_tasks) totals
+    LEFT JOIN LATERAL (
+      SELECT * FROM matching_tasks
+      ORDER BY created_at DESC, waybill_id DESC, loading_position ASC NULLS LAST, split_id ASC
+      LIMIT ${pageLimit} OFFSET ${pageOffset}
+    ) page ON true
+    ORDER BY page.created_at DESC, page.waybill_id DESC, page.loading_position ASC NULLS LAST, page.split_id ASC
+  `;
+  return [sql, parameters];
+}

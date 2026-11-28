@@ -6,6 +6,7 @@ import { clsx } from 'clsx';
 import { FilterSelect } from '../components/ui/FilterSelect';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 import { ApiError, apiRequest } from '../lib/api';
+import { loadRemainingPages } from '../lib/loadRemainingPages';
 import { TripKanbanCard } from './trips/TripKanbanCard';
 import { getPrimaryTripActionForTrip } from './trips/tripKanbanUtils';
 import TripStatusActionDialog from './trips/dialogs/TripStatusActionDialog';
@@ -31,13 +32,13 @@ const normalizeList = <T,>(response: ListResponse<T> | T[]) => (
   Array.isArray(response) ? response : response.data || response.items || response.trips || []
 );
 
-async function loadAllTripsByStatus(status: TripKanbanStatus, startHubId: string, keyword: string): Promise<Trip[]> {
+async function loadAllTripsByStatus(status: TripKanbanStatus, startHubId: string, keyword: string, signal: AbortSignal): Promise<Trip[]> {
   const limit = 100;
   const requestPage = (page: number) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit), status });
     if (startHubId) params.set('start_hub_id', startHubId);
     if (keyword) params.set('keyword', keyword);
-    return apiRequest<ListResponse<Trip> | Trip[]>(`/trips?${params.toString()}`);
+    return apiRequest<ListResponse<Trip> | Trip[]>(`/trips?${params.toString()}`, { signal });
   };
   const firstResponse = await requestPage(1);
   const firstItems = normalizeList(firstResponse);
@@ -45,10 +46,8 @@ async function loadAllTripsByStatus(status: TripKanbanStatus, startHubId: string
   const total = firstResponse.meta?.total ?? firstResponse.total ?? firstItems.length;
   const totalPages = Math.max(1, Math.ceil(total / limit));
   if (totalPages === 1) return firstItems;
-  const remainingResponses = await Promise.all(
-    Array.from({ length: totalPages - 1 }, (_, index) => requestPage(index + 2)),
-  );
-  return [...firstItems, ...remainingResponses.flatMap(normalizeList)];
+  const remaining = await loadRemainingPages(totalPages, async (page) => normalizeList(await requestPage(page)), signal);
+  return [...firstItems, ...remaining];
 }
 
 export default function TripsPage() {
@@ -67,6 +66,7 @@ export default function TripsPage() {
   const [startHubId, setStartHubId] = useState('');
   const [keyword, setKeyword] = useState('');
   const requestVersion = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionTrip, setActionTrip] = useState<Trip | null>(null);
@@ -78,10 +78,13 @@ export default function TripsPage() {
 
   const loadTrips = useCallback(async () => {
     const version = ++requestVersion.current;
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setIsLoading(true);
     setError('');
     try {
-      const responses = await Promise.all(tripKanbanStatuses.map((status) => loadAllTripsByStatus(status, startHubId, keyword.trim())));
+      const responses = await Promise.all(tripKanbanStatuses.map((status) => loadAllTripsByStatus(status, startHubId, keyword.trim(), controller.signal)));
       if (version !== requestVersion.current) return;
       const merged = new Map<string, Trip>();
       responses.flat().forEach((trip) => {
@@ -94,13 +97,19 @@ export default function TripsPage() {
       if (version !== requestVersion.current) return;
       setError(err instanceof ApiError ? err.message : 'Không tải được bảng kê đơn đã đi.');
     } finally {
+      if (activeRequest.current === controller) activeRequest.current = null;
+      controller.abort();
       if (version === requestVersion.current) setIsLoading(false);
     }
   }, [startHubId, keyword]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadTrips(); }, keyword.trim() ? 300 : 0);
-    return () => { window.clearTimeout(timer); requestVersion.current += 1; };
+    return () => {
+      window.clearTimeout(timer);
+      requestVersion.current += 1;
+      activeRequest.current?.abort();
+    };
   }, [loadTrips, keyword]);
 
   useEffect(() => {
