@@ -79,7 +79,7 @@ describe('UsersService', () => {
   });
 
   it('create rejects invalid role_mask', async () => {
-    await expect(service.create({ email: 'new@eco.test', full_name: 'New User', password: 'password123', role_mask: 128 })).rejects.toThrow(BadRequestException);
+    await expect(service.create({ email: 'new@eco.test', full_name: 'New User', password: 'password123', role_mask: 256 })).rejects.toThrow(BadRequestException);
   });
 
   it('findAll filters by keyword, role_mask, hub_id, and is_active', async () => {

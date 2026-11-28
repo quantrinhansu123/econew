@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Building2, Edit, ExternalLink, Loader2, Printer, Receipt, Truck, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useNavigate } from 'react-router-dom';
-import CashFundSelect from '../../../../components/finance/CashFundSelect';
 import { ApiError, apiRequest } from '../../../../lib/api';
 import { formatAmountInput, formatMoney, parseAmountInput } from '../../../../lib/formatMoney';
 import { defaultExpenseCategoryNames, loadExpenseCategoryNames } from '../../../../lib/expenseCategories';
@@ -158,7 +157,6 @@ export default function VendorDetailDialog({ vendor, loading, canManage, initial
   const [spendDate, setSpendDate] = useState(() => settlementToday());
   const [spendType, setSpendType] = useState(vendorExpenseTypes[0]);
   const [expenseCategoryOptions, setExpenseCategoryOptions] = useState<string[]>(vendorExpenseTypes);
-  const [spendFundId, setSpendFundId] = useState('');
   const [spendNote, setSpendNote] = useState('');
   const [spendSubmitting, setSpendSubmitting] = useState(false);
   const [spendError, setSpendError] = useState('');
@@ -393,7 +391,6 @@ export default function VendorDetailDialog({ vendor, loading, canManage, initial
     setSpendAmount('');
     setSpendDate(settlementToday());
     setSpendType(vendorExpenseTypes[0]);
-    setSpendFundId('');
     setSpendNote('');
     setSpendError('');
     setIsSpendOpen(true);
@@ -410,29 +407,22 @@ export default function VendorDetailDialog({ vendor, loading, canManage, initial
     if (spendPeriodId !== 'unallocated' && (!period || amount > period.remaining_amount)) {
       setSpendError('Số tiền vượt công nợ còn lại của kỳ.'); return;
     }
-    if (!spendFundId) {
-      setSpendError('Vui lòng chọn sổ quỹ chi tiền.');
-      return;
-    }
     setSpendSubmitting(true);
     setSpendError('');
     try {
-      await apiRequest(spendPeriodId === 'unallocated' ? `/vendors/${vendorId}/payments` : `/vendors/${vendorId}/settlements/${spendPeriodId}/payments`, {
+      const request = await apiRequest<{ request_code: string }>(spendPeriodId === 'unallocated' ? `/vendors/${vendorId}/payments` : `/vendors/${vendorId}/settlements/${spendPeriodId}/payments`, {
         method: 'POST',
         body: {
           payment_date: new Date(`${spendDate || settlementToday()}T12:00:00+07:00`).toISOString(),
           amount,
-          fund_id: spendFundId,
           cost_category: spendType,
           description: `[${spendType}] ${spendNote.trim() || `Chi thanh toán NCC ${vendor?.code || vendor?.name || vendorId}`}`,
         },
       });
       setIsSpendOpen(false);
-      try { await reloadLedger(); } catch {
-        setLedgerError('Đã lưu phiếu chi. Chưa tải lại được số liệu, vui lòng mở lại tab Thanh toán.');
-      }
+      navigate(`/finance/payment-requests?q=${encodeURIComponent(request.request_code)}`);
     } catch (error) {
-      setSpendError(error instanceof ApiError ? error.message : 'Không lưu được phiếu chi NCC.');
+      setSpendError(error instanceof ApiError ? error.message : 'Không gửi được đề nghị chi NCC.');
     } finally {
       setSpendSubmitting(false);
     }
@@ -835,7 +825,6 @@ export default function VendorDetailDialog({ vendor, loading, canManage, initial
                 />
               </label>
 
-              <CashFundSelect value={spendFundId} onChange={(value) => { setSpendFundId(value); setSpendError(''); }} label="Sổ quỹ chi tiền" className="mb-3" />
 
               <label className="mb-3 block">
                 <span className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Loại chi</span>
@@ -881,7 +870,7 @@ export default function VendorDetailDialog({ vendor, loading, canManage, initial
                 className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-[13px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
                 {spendSubmitting ? <Loader2 className="animate-spin" size={16} /> : <Receipt size={16} />}
-                Lưu phiếu chi
+                Gửi đề nghị chi
               </button>
             </div>
           </div>

@@ -11,9 +11,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import CashFundSelect from '../../components/finance/CashFundSelect';
 import { RowActionsMenu, RowActionsMenuItem } from '../../components/ui/RowActionsMenu';
 import { ApiError, apiRequest } from '../../lib/api';
+import { getStoredAuthUser } from '../../lib/authUser';
 import { notifySalaryAdvancesChanged } from '../../lib/salaryAdvanceSync';
 import {
   formatAmountInput,
@@ -75,6 +77,8 @@ export default function SalaryAdvancesPage() {
   const [staffError, setStaffError] = useState('');
   const [pageError, setPageError] = useState('');
   const [formError, setFormError] = useState('');
+  const [proposalCode, setProposalCode] = useState('');
+  const canCorrect = Boolean((getStoredAuthUser()?.role_mask ?? 0) & 64);
   const [saving, setSaving] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Advance | null>(null);
@@ -167,22 +171,23 @@ export default function SalaryAdvancesPage() {
 
   const submit = async () => {
     const amount = parseAmountInput(form.amount);
-    if (!form.staff_member_id || !form.fund_id || !form.advance_date || amount <= 0) {
-      setFormError('Chọn nhân sự, ngày ứng, sổ quỹ và nhập số tiền lớn hơn 0.');
+    if (!form.staff_member_id || (editing && !form.fund_id) || !form.advance_date || amount <= 0) {
+      setFormError(editing ? 'Chọn nhân sự, ngày ứng, sổ quỹ và nhập số tiền lớn hơn 0.' : 'Chọn nhân sự, ngày ứng và nhập số tiền lớn hơn 0.');
       return;
     }
     setSaving(true);
     setFormError('');
     try {
-      await apiRequest(editing ? `/staff-members/salary-advances/${editing.id}` : '/staff-members/salary-advances', {
+      const result = await apiRequest<{ request_code?: string }>(editing ? `/staff-members/salary-advances/${editing.id}` : '/staff-members/salary-advances', {
         method: editing ? 'PATCH' : 'POST',
-        body: { ...form, amount, note: form.note.trim() || null },
+        body: { ...form, fund_id: editing ? form.fund_id : undefined, amount, note: form.note.trim() || null },
       });
-      notifySalaryAdvancesChanged();
+      if (editing) notifySalaryAdvancesChanged();
+      else setProposalCode(result.request_code || '');
       setFormOpen(false);
       setEditing(null);
       setForm(emptyForm());
-      await loadAdvances();
+      if (editing) await loadAdvances();
     } catch (error) {
       setFormError(errorMessage(error, editing ? 'Không sửa được khoản tạm ứng.' : 'Không lưu được khoản tạm ứng.'));
     } finally {
@@ -209,11 +214,11 @@ export default function SalaryAdvancesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-black">Theo dõi tiền tạm ứng lương</h1>
-          <p className="text-sm text-muted-foreground">Mỗi khoản tạm ứng tự động ghi vào Nhật ký thu chi và trừ trên bảng lương.</p>
+          <p className="text-sm text-muted-foreground">Tạm ứng được ghi vào Nhật ký thu chi và trừ trên bảng lương sau khi Thủ quỹ duyệt chi.</p>
         </div>
         <div className="flex gap-2">
           <input type="month" value={month} onChange={(event) => setMonth(event.target.value)} className="h-10 rounded-lg border border-border px-3 text-sm font-bold" />
-          <button type="button" onClick={openCreate} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-white"><Plus size={16} />Nhập tạm ứng</button>
+          <button type="button" onClick={openCreate} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-white"><Plus size={16} />Đề nghị tạm ứng</button>
         </div>
       </div>
 
@@ -223,6 +228,7 @@ export default function SalaryAdvancesPage() {
       </div>
 
       {pageError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700"><AlertTriangle size={15} className="mr-2 inline" />{pageError}</p>}
+      {proposalCode && <p role="status" className="rounded-lg bg-emerald-50 p-2 text-sm text-emerald-800">Đã gửi đề nghị <Link className="font-bold underline" to={`/finance/payment-requests?q=${encodeURIComponent(proposalCode)}`}>{proposalCode}</Link></p>}
 
       <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-white shadow-sm">
         {loading ? (
@@ -248,7 +254,7 @@ export default function SalaryAdvancesPage() {
                   <td className="px-3 py-3">{row.creator?.full_name || row.creator?.username || '—'}</td>
                   <td className="min-w-[72px] px-3 py-3 text-center">
                     <RowActionsMenu label={`Thao tác tạm ứng của ${row.staff_member?.full_name || 'nhân sự'}`}>
-                      <RowActionsMenuItem icon={<Pencil size={14} />} label="Sửa tạm ứng" tone="amber" onClick={() => openEdit(row)} />
+                      {canCorrect && <RowActionsMenuItem icon={<Pencil size={14} />} label="Sửa tạm ứng" tone="amber" onClick={() => openEdit(row)} />}
                       <RowActionsMenuItem icon={<History size={14} />} label="Lịch sử chỉnh sửa" tone="primary" onClick={() => void openHistory(row)} />
                     </RowActionsMenu>
                   </td>
@@ -323,7 +329,7 @@ function AdvanceDialog({ editing, form, staff, staffLoading, staffError, saving,
 
           <label className="block text-sm font-bold">Ngày ứng *<input type="date" value={form.advance_date} onChange={(event) => onChange({ advance_date: event.target.value })} className="mt-1 h-10 w-full rounded-lg border border-border px-3" /></label>
           <label className="block text-sm font-bold">Số tiền *<input type="text" inputMode="numeric" value={form.amount} onChange={(event) => onChange({ amount: formatAmountInput(event.target.value) })} placeholder="VD: 1.500.000" className="mt-1 h-10 w-full rounded-lg border border-border px-3 text-right font-bold tabular-nums" /></label>
-          <CashFundSelect value={form.fund_id} onChange={(fundId) => onChange({ fund_id: fundId })} label="Sổ quỹ chi tiền *" />
+          {editing && <CashFundSelect value={form.fund_id} onChange={(fundId) => onChange({ fund_id: fundId })} label="Sổ quỹ chi tiền *" />}
           <label className="block text-sm font-bold">Loại chi phí<input readOnly value="334-Phải trả người lao động" className="mt-1 h-10 w-full rounded-lg border border-border bg-slate-50 px-3 text-slate-600" /></label>
           <label className="block text-sm font-bold">Ghi chú<textarea value={form.note} onChange={(event) => onChange({ note: event.target.value })} rows={3} maxLength={1000} className="mt-1 w-full resize-none rounded-lg border border-border p-3" /></label>
           {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</p>}
@@ -331,7 +337,7 @@ function AdvanceDialog({ editing, form, staff, staffLoading, staffError, saving,
         <div className="flex justify-end gap-2 border-t border-border p-4">
           <button type="button" onClick={onClose} disabled={saving} className="h-10 rounded-lg border border-border px-4 font-bold">Hủy</button>
           <button type="button" onClick={onSubmit} disabled={saving || staffLoading || !staff.length} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 font-bold text-white disabled:opacity-60">
-            {saving ? <Loader2 size={15} className="animate-spin" /> : <ReceiptText size={15} />}{editing ? 'Lưu thay đổi' : 'Lưu phiếu chi'}
+            {saving ? <Loader2 size={15} className="animate-spin" /> : <ReceiptText size={15} />}{editing ? 'Lưu thay đổi' : 'Gửi đề nghị'}
           </button>
         </div>
       </div>

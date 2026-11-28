@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import CashFundSelect from '../components/finance/CashFundSelect';
 import { ApiError, apiRequest } from '../lib/api';
 import { formatAmountInput, formatMoney, parseAmountInput } from '../lib/formatMoney';
 import { defaultExpenseCategoryNames, loadExpenseCategoryNames } from '../lib/expenseCategories';
@@ -106,6 +106,7 @@ function currentMonthValue() {
 }
 
 export default function FinanceVendorDebtPage() {
+  const navigate = useNavigate();
   const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<string[]>(defaultExpenseCategoryNames);
   const [report, setReport] = useState<DebtReport | null>(null);
@@ -122,7 +123,6 @@ export default function FinanceVendorDebtPage() {
   const [paymentForm, setPaymentForm] = useState({
     payment_date: new Date().toISOString().slice(0, 10),
     amount: '',
-    fund_id: '',
     cost_category: defaultExpenseCategory,
     description: '',
     trip_ids: [] as string[],
@@ -209,8 +209,8 @@ export default function FinanceVendorDebtPage() {
   async function submitPayment() {
     if (!selectedVendorId || !paymentForm.amount) return;
     const amount = parseAmountInput(paymentForm.amount);
-    if (amount <= 0 || !paymentForm.fund_id) {
-      setError(amount <= 0 ? 'Nhập số tiền chi lớn hơn 0.' : 'Vui lòng chọn sổ quỹ chi tiền.');
+    if (amount <= 0) {
+      setError('Nhập số tiền đề nghị chi lớn hơn 0.');
       return;
     }
     if (paymentForm.trip_ids.length && paymentAllocationPreview.unallocated > 0.01) {
@@ -220,12 +220,11 @@ export default function FinanceVendorDebtPage() {
     setIsSubmitting(true);
     setError('');
     try {
-      await apiRequest(`/vendors/${selectedVendorId}/payments`, {
+      const request = await apiRequest<{ request_code: string }>(`/vendors/${selectedVendorId}/payments`, {
         method: 'POST',
         body: {
           payment_date: new Date(paymentForm.payment_date).toISOString(),
           amount,
-          fund_id: paymentForm.fund_id,
           cost_category: paymentForm.cost_category,
           description: paymentForm.description.trim() || undefined,
           trip_ids: paymentForm.trip_ids.length ? paymentForm.trip_ids.map(Number) : undefined,
@@ -238,10 +237,10 @@ export default function FinanceVendorDebtPage() {
         },
       });
       setPaymentOpen(false);
-      setPaymentForm({ payment_date: new Date().toISOString().slice(0, 10), amount: '', fund_id: '', cost_category: expenseCategories[0] || '', description: '', trip_ids: [] });
-      await Promise.all([loadReport(), loadVendorDetail(selectedVendorId)]);
+      setPaymentForm({ payment_date: new Date().toISOString().slice(0, 10), amount: '', cost_category: expenseCategories[0] || '', description: '', trip_ids: [] });
+      navigate(`/finance/payment-requests?q=${encodeURIComponent(request.request_code)}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Không ghi nhận được phiếu chi.');
+      setError(err instanceof ApiError ? err.message : 'Không gửi được đề nghị chi.');
     } finally {
       setIsSubmitting(false);
     }
@@ -279,7 +278,7 @@ export default function FinanceVendorDebtPage() {
             className="h-10 rounded-lg bg-primary px-4 text-[13px] font-bold text-white hover:bg-primary/90 flex items-center gap-2"
           >
             <Plus size={16} />
-            Ghi nhận thanh toán
+            Đề nghị thanh toán
           </button>
         )}
       </div>
@@ -550,7 +549,6 @@ export default function FinanceVendorDebtPage() {
                   className="mt-1 w-full h-10 rounded-lg border border-border px-3 text-[13px] font-bold"
                 />
               </div>
-              <CashFundSelect value={paymentForm.fund_id} onChange={(value) => setPaymentForm((current) => ({ ...current, fund_id: value }))} label="Sổ quỹ chi tiền" />
               <div>
                 <label className="text-[11px] font-bold uppercase text-muted-foreground">Loại chi phí</label>
                 <select value={paymentForm.cost_category} onChange={(event) => setPaymentForm((current) => ({ ...current, cost_category: event.target.value }))} className="mt-1 h-10 w-full rounded-lg border border-border bg-white px-3 text-[13px] font-bold">
@@ -607,7 +605,7 @@ export default function FinanceVendorDebtPage() {
                 className="h-10 rounded-lg bg-primary px-4 text-[13px] font-bold text-white disabled:opacity-40 flex items-center gap-2"
               >
                 {isSubmitting && <Loader2 size={16} className="animate-spin" />}
-                Lưu phiếu chi
+                Gửi đề nghị chi
               </button>
             </div>
           </div>

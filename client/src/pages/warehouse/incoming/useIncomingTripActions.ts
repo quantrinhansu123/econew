@@ -82,7 +82,6 @@ export function useIncomingTripActions(refresh: (showLoading?: boolean) => Promi
   const confirmPayment = useCallback(async (payload: {
     payment_status: 'UNPAID' | 'PARTIAL' | 'PAID';
     payment_amount?: number;
-    fund_id?: string;
     cost_category?: string;
     proofFile?: File;
     payment_note?: string;
@@ -91,31 +90,22 @@ export function useIncomingTripActions(refresh: (showLoading?: boolean) => Promi
     setIsSubmitting(true);
     setActionError('');
     try {
-      let proof_image_url: string | undefined;
-      if (payload.payment_status === 'PAID') {
-        if (!payload.proofFile) {
-          setActionError('Đã thanh toán phải có ảnh chứng từ.');
-          setIsSubmitting(false);
-          return;
-        }
-        proof_image_url = await uploadPaymentProof(payload.proofFile);
-      }
-      await apiRequest('/vendors/trip-payables/payment-status', {
+      const proof_image_url = payload.proofFile ? await uploadPaymentProof(payload.proofFile) : undefined;
+      const request = await apiRequest<{ request_code: string }>('/vendors/trip-payables/payment-status', {
         method: 'PATCH',
         body: {
           trip_ids: [Number(paymentTrip.id)],
           payment_status: payload.payment_status,
           payment_amount: payload.payment_amount,
-          fund_id: payload.fund_id,
           cost_category: payload.cost_category,
           proof_image_url,
           payment_note: payload.payment_note?.trim() || undefined,
         },
       });
       setPaymentTrip(null);
-      await refresh(false);
+      navigate(`/finance/payment-requests?q=${encodeURIComponent(request.request_code)}`);
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Không cập nhật được thanh toán.');
+      setActionError(err instanceof ApiError ? err.message : 'Không gửi được đề nghị thanh toán.');
     } finally {
       setIsSubmitting(false);
     }

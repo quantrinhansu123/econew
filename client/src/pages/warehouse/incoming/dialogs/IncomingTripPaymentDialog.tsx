@@ -1,6 +1,5 @@
 import { Banknote, ImagePlus, Loader2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import CashFundSelect from '../../../../components/finance/CashFundSelect';
 import {
   formatAmountInput,
   formatAmountInputFromNumber,
@@ -17,8 +16,6 @@ import {
   getTripPayableAmount,
   getTotalCollect,
   getVendorName,
-  getVendorPaymentStatus,
-  vendorPaymentStatusOptions,
   type IncomingVendorPaymentStatus,
 } from '../incomingTripUtils';
 
@@ -36,16 +33,14 @@ export function IncomingTripPaymentDialog({
   onConfirm: (payload: {
     payment_status: IncomingVendorPaymentStatus;
     payment_amount?: number;
-    fund_id?: string;
     cost_category?: string;
     proofFile?: File;
     payment_note?: string;
   }) => void;
 }) {
-  const [paymentStatus, setPaymentStatus] = useState<IncomingVendorPaymentStatus>('UNPAID');
+  const [paymentStatus, setPaymentStatus] = useState<IncomingVendorPaymentStatus>('PAID');
   const [paidAmount, setPaidAmount] = useState('');
   const [paymentNote, setPaymentNote] = useState('');
-  const [fundId, setFundId] = useState('');
   const [costCategories, setCostCategories] = useState<string[]>(defaultExpenseCategoryNames);
   const [costCategory, setCostCategory] = useState(defaultExpenseCategoryNames[0]);
   const [proofFile, setProofFile] = useState<File | null>(null);
@@ -61,11 +56,9 @@ export function IncomingTripPaymentDialog({
 
   useEffect(() => {
     if (!trip) return;
-    setPaymentStatus(getVendorPaymentStatus(trip));
     const remaining = Math.max(0, getTripPayableAmount(trip) - getTripPaidAmount(trip));
     setPaidAmount(formatAmountInputFromNumber(remaining));
     setPaymentNote(getPaymentNote(trip));
-    setFundId('');
     setCostCategory((current) => costCategories.includes(current) ? current : costCategories[0] || '');
     revokeProofPreview();
     setProofFile(null);
@@ -104,51 +97,18 @@ export function IncomingTripPaymentDialog({
   };
 
   const handleSubmit = () => {
-    setLocalError('');
-    const note = paymentNote.trim();
-    if (paymentStatus === 'PARTIAL') {
-      const amount = parseAmountInput(paidAmount);
-      if (!paidAmount.trim() || amount <= 0) {
-        setLocalError('Đề xuất thanh toán phải nhập số tiền lớn hơn 0.');
-        return;
-      }
-      if (!fundId) {
-        setLocalError('Vui lòng chọn sổ quỹ chi tiền.');
-        return;
-      }
-      onConfirm({ payment_status: paymentStatus, payment_amount: amount, fund_id: fundId, cost_category: costCategory, payment_note: note });
+    const amount = parseAmountInput(paidAmount);
+    if (!amount || !costCategory) {
+      setLocalError('Nhập số tiền đề nghị chi và chọn loại chi phí.');
       return;
     }
-    if (paymentStatus === 'PAID') {
-      const amount = parseAmountInput(paidAmount);
-      if (!paidAmount.trim() || amount <= 0) {
-        setLocalError('Đã thanh toán phải nhập số tiền lớn hơn 0.');
-        return;
-      }
-      if (!proofFile && !trip.vendor_payment_proof_url?.trim()) {
-        setLocalError('Đã thanh toán phải upload ảnh chứng từ.');
-        return;
-      }
-      if (!fundId) {
-        setLocalError('Vui lòng chọn sổ quỹ chi tiền.');
-        return;
-      }
-      onConfirm({
-        payment_status: paymentStatus,
-        payment_amount: amount,
-        fund_id: fundId,
-        cost_category: costCategory,
-        proofFile: proofFile ?? undefined,
-        payment_note: note,
-      });
-      return;
-    }
-    onConfirm({ payment_status: paymentStatus, payment_note: note });
+    onConfirm({ payment_status: paymentStatus, payment_amount: amount, cost_category: costCategory,
+      proofFile: proofFile ?? undefined, payment_note: paymentNote.trim() });
   };
 
   const displayError = localError || error;
   const needsAmount = paymentStatus === 'PARTIAL' || paymentStatus === 'PAID';
-  const needsProof = paymentStatus === 'PAID';
+  const needsProof = needsAmount;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -170,7 +130,7 @@ export function IncomingTripPaymentDialog({
             <p className="font-extrabold text-emerald-700 tabular-nums">{formatCollectAmount(getTotalCollect(trip))}</p>
           </div>
           <label className="block space-y-1">
-            <span className="text-[11px] font-extrabold uppercase tracking-wide text-muted-foreground">Trạng thái thanh toán</span>
+            <span className="text-[11px] font-extrabold uppercase tracking-wide text-muted-foreground">Mức đề nghị chi</span>
             <select
               value={paymentStatus}
               onChange={(event) => {
@@ -179,9 +139,8 @@ export function IncomingTripPaymentDialog({
               }}
               className="h-10 w-full rounded-lg border border-border bg-white px-3 text-[13px] font-bold outline-none focus:border-primary"
             >
-              {vendorPaymentStatusOptions.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
+              <option value="PAID">Đề nghị chi hết</option>
+              <option value="PARTIAL">Đề nghị chi một phần</option>
             </select>
           </label>
           {needsAmount && (
@@ -199,7 +158,6 @@ export function IncomingTripPaymentDialog({
               />
             </label>
           )}
-          {needsAmount && <CashFundSelect value={fundId} onChange={(value) => { setFundId(value); setLocalError(''); }} label="Sổ quỹ chi tiền" />}
           {needsAmount && (
             <label className="block space-y-1">
               <span className="text-[11px] font-extrabold uppercase text-muted-foreground">Loại chi phí</span>
@@ -221,7 +179,7 @@ export function IncomingTripPaymentDialog({
           </label>
           {needsProof && (
             <div className="space-y-1">
-              <span className="text-[11px] font-extrabold uppercase tracking-wide text-muted-foreground">Ảnh chứng từ (bắt buộc)</span>
+              <span className="text-[11px] font-extrabold uppercase tracking-wide text-muted-foreground">Ảnh đính kèm</span>
               <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-muted/10 px-3 py-2.5 hover:bg-muted/20">
                 <span className="text-[12px] font-semibold text-muted-foreground">
                   {proofFile?.name || (trip.vendor_payment_proof_url ? 'Chọn ảnh mới...' : 'Chọn ảnh từ máy...')}
@@ -253,7 +211,7 @@ export function IncomingTripPaymentDialog({
             className="inline-flex h-9 items-center gap-1 rounded-lg bg-emerald-600 px-3 text-[12px] font-extrabold text-white disabled:opacity-50"
           >
             {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Banknote size={14} />}
-            Lưu thanh toán
+            Gửi đề nghị
           </button>
         </div>
       </div>

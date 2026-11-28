@@ -2205,6 +2205,7 @@ describe('WaybillsService', () => {
     });
 
     it('does not start delivery or apply a stale plan during handover', async () => {
+      hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
       const waybill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB, delivery_preparation_status: 'READY', delivery_dispatch: { version: 2 } });
       waybillsRepository.findOne.mockResolvedValue(waybill);
       await expect(service.updateStatus('1', { status: WaybillStatus.OUT_FOR_DELIVERY, assignment_type: 'TECHNOLOGY', driver_name: 'Grab', delivery_dispatch_version: 1 }, manager)).rejects.toThrow(ConflictException);
@@ -2393,7 +2394,22 @@ describe('WaybillsService', () => {
     expect(manifestsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ status: ManifestStatus.COMPLETED }));
   });
 
+  it('redirects HCM handover to a delivery run without changing the waybill', async () => {
+    waybillsRepository.findOne.mockResolvedValue(makeWaybill({
+      current_state: WaybillStatus.AT_DEST_HUB,
+      status: WaybillStatus.AT_DEST_HUB,
+    }));
+
+    await expect(service.updateStatus('1', {
+      status: WaybillStatus.OUT_FOR_DELIVERY,
+      assignment_type: 'INTERNAL',
+      driver_name: 'Tài xế',
+    }, manager)).rejects.toThrow('Xếp vận đơn vào chuyến giao HCM trước khi bàn giao');
+    expect(waybillsRepository.save).not.toHaveBeenCalled();
+  });
+
   it('lưu phân công tài xế và xe nội bộ khi nhận giao chặng cuối', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     const waybill = makeWaybill({
       current_state: WaybillStatus.AT_DEST_HUB,
       status: WaybillStatus.AT_DEST_HUB,
@@ -2448,6 +2464,7 @@ describe('WaybillsService', () => {
   });
 
   it('chỉ ràng buộc xe nội bộ theo HUB đến, không ràng buộc HUB của tài xế', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     const waybill = makeWaybill({
       current_state: WaybillStatus.AT_DEST_HUB,
       status: WaybillStatus.AT_DEST_HUB,
@@ -2469,6 +2486,7 @@ describe('WaybillsService', () => {
   });
 
   it('chặn xe nội bộ không thuộc HUB đến của vận đơn', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     waybillsRepository.findOne.mockResolvedValue(makeWaybill({
       current_state: WaybillStatus.AT_DEST_HUB,
       status: WaybillStatus.AT_DEST_HUB,
@@ -2749,6 +2767,7 @@ describe('WaybillsService', () => {
   });
 
   it('cho phép phân giao chặng cuối không chọn tuyến và biển kiểm soát', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     const waybill = makeWaybill({
       current_state: WaybillStatus.AT_DEST_HUB,
       status: WaybillStatus.AT_DEST_HUB,
@@ -2781,6 +2800,7 @@ describe('WaybillsService', () => {
   });
 
   it('lưu đối tác khi phân giao chặng cuối', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     const waybill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB });
     waybillsRepository.findOne.mockResolvedValue(waybill);
     vendorsRepository.findOne.mockResolvedValue({ id: 'v1', name: 'Đối tác HCM', status: 'ACTIVE' });
@@ -2806,6 +2826,7 @@ describe('WaybillsService', () => {
   });
 
   it('lưu xe công nghệ khi phân giao chặng cuối', async () => {
+    hubsRepository.findOne.mockResolvedValue({ id: '2', code: 'HAN', is_active: true });
     const waybill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB });
     waybillsRepository.findOne.mockResolvedValue(waybill);
     vendorsRepository.findOne.mockResolvedValue({ id: 'v2', name: 'Grab Express', status: 'ACTIVE' });

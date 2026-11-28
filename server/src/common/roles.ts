@@ -6,7 +6,10 @@ export const Roles = {
   ACCOUNTANT: 16,
   MANAGER: 32,
   DIRECTOR: 64,
+  TREASURER: 128,
 } as const;
+
+export const MAX_ROLE_MASK = Object.values(Roles).reduce((mask, role) => mask | role, 0);
 
 export type RoleMask = (typeof Roles)[keyof typeof Roles];
 

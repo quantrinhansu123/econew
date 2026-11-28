@@ -13,7 +13,7 @@ import { CreateCashFundTransferDto } from './dto/create-cash-fund-transfer.dto';
 import { CreateCashFundDto } from './dto/create-cash-fund.dto';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { HubReconciliationQueryDto } from './dto/hub-reconciliation-query.dto';
-import { ApprovePaymentRequestDto, CreatePaymentRequestDto, QueryPaymentRequestsDto, RejectPaymentRequestDto } from './dto/payment-request.dto';
+import { ApprovePaymentRequestDto, CreatePaymentRequestDto, QueryPaymentRequestsDto, RejectPaymentRequestDto, ResubmitPaymentRequestDto } from './dto/payment-request.dto';
 import { QueryCashFundsDto } from './dto/query-cash-funds.dto';
 import { QueryHubCodWaybillsDto } from './dto/query-hub-cod-waybills.dto';
 import { QueryReconciliationsDto } from './dto/query-reconciliations.dto';
@@ -21,6 +21,7 @@ import { UpdateCashFundDto } from './dto/update-cash-fund.dto';
 import { UpdateReconciliationDto } from './dto/update-reconciliation.dto';
 import { UpdateRemittanceStatusDto } from './dto/update-remittance-status.dto';
 import { FinanceService } from './finance.service';
+import { TreasuryService } from './treasury.service';
 
 const FINANCE_ROLES = [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR];
 const ALL_STAFF_ROLES = [
@@ -31,16 +32,17 @@ const ALL_STAFF_ROLES = [
   Roles.ACCOUNTANT,
   Roles.MANAGER,
   Roles.DIRECTOR,
+  Roles.TREASURER,
 ];
 
 @ApiTags('Finance')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('finance')
 export class FinanceController {
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(private readonly financeService: FinanceService, private readonly treasury: TreasuryService) {}
 
   @Get('cash-funds')
-  @RequireRoles(...FINANCE_ROLES)
+  @RequireRoles(...FINANCE_ROLES, Roles.TREASURER)
   @ApiOperation({ summary: 'List cash funds and current confirmed COD balances' })
   findCashFunds(@Query() query: QueryCashFundsDto, @CurrentUser() currentUser: UserEntity) {
     return this.financeService.findCashFunds(query, currentUser);
@@ -92,21 +94,27 @@ export class FinanceController {
   @RequireRoles(...ALL_STAFF_ROLES)
   @ApiOperation({ summary: 'Create a payment request' })
   createPaymentRequest(@Body() dto: CreatePaymentRequestDto, @CurrentUser() currentUser: UserEntity) {
-    return this.financeService.createPaymentRequest(dto, currentUser);
+    return this.treasury.create(dto, currentUser);
   }
 
   @Patch('payment-requests/:id/approve')
-  @RequireRoles(...FINANCE_ROLES)
-  @ApiOperation({ summary: 'Approve payment request and optionally post to cash journal' })
+  @RequireRoles(Roles.TREASURER)
+  @ApiOperation({ summary: 'Duyệt chi và ghi nhận khoản chi tại nguồn' })
   approvePaymentRequest(@Param('id') id: string, @Body() dto: ApprovePaymentRequestDto, @CurrentUser() currentUser: UserEntity) {
-    return this.financeService.approvePaymentRequest(id, dto, currentUser);
+    return this.treasury.approve(id, dto, currentUser);
   }
 
   @Patch('payment-requests/:id/reject')
-  @RequireRoles(...FINANCE_ROLES)
+  @RequireRoles(Roles.TREASURER)
   @ApiOperation({ summary: 'Reject a payment request' })
   rejectPaymentRequest(@Param('id') id: string, @Body() dto: RejectPaymentRequestDto, @CurrentUser() currentUser: UserEntity) {
-    return this.financeService.rejectPaymentRequest(id, dto, currentUser);
+    return this.treasury.reject(id, dto.reason, currentUser);
+  }
+
+  @Patch('payment-requests/:id/resubmit')
+  @RequireRoles(...ALL_STAFF_ROLES)
+  resubmitPaymentRequest(@Param('id') id: string, @Body() dto: ResubmitPaymentRequestDto, @CurrentUser() currentUser: UserEntity) {
+    return this.treasury.resubmit(id, dto, currentUser);
   }
 
   @Delete('payment-requests/:id')

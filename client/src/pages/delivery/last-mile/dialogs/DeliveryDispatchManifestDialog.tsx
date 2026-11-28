@@ -17,11 +17,17 @@ interface DispatchGroup {
   links: DispatchLink[];
 }
 
-const status = (waybill: LastMileWaybill) => String(waybill.current_state || '').toUpperCase();
+type PrintWaybill = Pick<LastMileWaybill, 'id' | 'task_id' | 'waybill_code' | 'current_state' | 'delivery_assignment_type' |
+  'last_mile_license_plate' | 'last_mile_truck' | 'last_mile_vendor_id' | 'last_mile_vendor' | 'last_mile_truck_id' |
+  'last_mile_driver_id' | 'route_code' | 'last_mile_driver_name' | 'last_mile_driver' | 'dest_hub' | 'dest_hub_id' |
+  'sent_date' | 'created_at' | 'sender_info' | 'receiver_info' | 'receiver_phone' | 'receiver_address' | 'noi_dung' |
+  'note' | 'cod_amount' | 'cost_amount' | 'trip_package_count' | 'package_count' | 'weight' | 'the_tich_m3' | 'volumetric_weight'>;
+type PrintInput = Pick<PrintWaybill, 'id' | 'waybill_code' | 'current_state'> & Partial<PrintWaybill>;
+interface RunPrintInfo { code: string; departure: string }
 
-function buildGroups(waybills: LastMileWaybill[]): DispatchGroup[] {
-  const grouped = new Map<string, LastMileWaybill[]>();
-  waybills.filter((waybill) => status(waybill) === 'OUT_FOR_DELIVERY' && waybill.delivery_assignment_type).forEach((waybill) => {
+function buildGroups(waybills: PrintInput[], runInfo?: RunPrintInfo): DispatchGroup[] {
+  const grouped = new Map<string, PrintInput[]>();
+  waybills.filter((waybill) => (runInfo || String(waybill.current_state).toUpperCase() === 'OUT_FOR_DELIVERY') && waybill.delivery_assignment_type).forEach((waybill) => {
     const plate = String(waybill.last_mile_license_plate || waybill.last_mile_truck?.bks || waybill.last_mile_truck?.license_plate || '').trim().toUpperCase();
     const assignee = plate
       ? `plate:${plate}`
@@ -39,7 +45,7 @@ function buildGroups(waybills: LastMileWaybill[]): DispatchGroup[] {
     const driverName = first.last_mile_driver_name || first.last_mile_driver?.name || first.last_mile_driver?.username || '';
     const vendorName = first.last_mile_vendor?.name || first.last_mile_vendor?.code || '';
     const usesVendor = first.delivery_assignment_type === 'PARTNER' || first.delivery_assignment_type === 'TECHNOLOGY';
-    const manifestCode = `BKPHAT-${String(first.dest_hub?.code || first.dest_hub_id || 'HUB').toUpperCase()}-${routeCode}-${String(groupIndex + 1).padStart(2, '0')}`;
+    const manifestCode = runInfo?.code || `BKPHAT-${String(first.dest_hub?.code || first.dest_hub_id || 'HUB').toUpperCase()}-${routeCode}-${String(groupIndex + 1).padStart(2, '0')}`;
     const links: DispatchLink[] = items.map((waybill, index) => ({
       waybill_id: waybill.task_id || `${waybill.id}-${index}`,
       loading_position: index + 1,
@@ -73,7 +79,7 @@ function buildGroups(waybills: LastMileWaybill[]): DispatchGroup[] {
       created_at: new Date().toISOString(),
       trip: {
         id: key,
-        departure_time: new Date().toISOString(),
+        departure_time: runInfo?.departure || new Date().toISOString(),
         carrier_label: usesVendor ? vendorName || driverName : driverName,
         driver_name: usesVendor ? vendorName || driverName : driverName,
         driver_phone: usesVendor ? first.last_mile_vendor?.phone : first.last_mile_driver?.phone,
@@ -92,9 +98,9 @@ const PRINT_STYLE = `@media print {
   .delivery-dispatch-print-group:last-child { break-after: auto; page-break-after: auto; }
 }`;
 
-export default function DeliveryDispatchManifestDialog({ open, waybills, showPricing, onClose }: { open: boolean; waybills: LastMileWaybill[]; showPricing: boolean; onClose: () => void }) {
+export default function DeliveryDispatchManifestDialog({ open, waybills, showPricing, onClose, runInfo }: { open: boolean; waybills: PrintInput[]; showPricing: boolean; onClose: () => void; runInfo?: RunPrintInfo }) {
   const [columns, setColumns] = useState<DispatchPrintColumnId[]>(() => loadVisibleDispatchColumnIds(showPricing));
-  const groups = useMemo(() => buildGroups(waybills), [waybills]);
+  const groups = useMemo(() => buildGroups(waybills, runInfo), [waybills, runInfo]);
   if (!open) return null;
   const updateColumns = (next: DispatchPrintColumnId[]) => { saveVisibleDispatchColumnIds(next); setColumns(next); };
   return createPortal(<div className="delivery-dispatch-print-root fixed inset-0 z-[9999] flex justify-end">

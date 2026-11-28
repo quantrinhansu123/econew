@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Edit3, Loader2, Plus, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../../lib/api';
 import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmountInput } from '../../../lib/formatMoney';
 import type { ListResponse, Trip, TripExpense, VendorSummary } from '../types';
@@ -22,13 +23,6 @@ interface ExpenseFormState {
   receipt_urls: string[];
 }
 
-interface CashFundSummary {
-  id: string | number;
-  code?: string | null;
-  name?: string | null;
-  hub?: { code?: string | null } | null;
-}
-
 const EXPENSE_CATEGORIES = [
   { value: 'FUEL', label: 'Nhiên liệu' },
   { value: 'TOLL', label: 'Cầu đường' },
@@ -46,9 +40,9 @@ const emptyForm = (): ExpenseFormState => ({ vendor_id: '', category: 'OTHER', a
 const normalizeList = <T,>(response: ListResponse<T> | T[]) => Array.isArray(response) ? response : response.items || response.data || [];
 
 export default function UpdateTripCostsDialog({ trip, onClose, onSaved }: Props) {
+  const navigate = useNavigate();
   const [expenses, setExpenses] = useState<TripExpense[]>([]);
   const [vendors, setVendors] = useState<VendorSummary[]>([]);
-  const [funds, setFunds] = useState<CashFundSummary[]>([]);
   const [savedCategories, setSavedCategories] = useState<string[]>([]);
   const [form, setForm] = useState<ExpenseFormState>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -62,15 +56,13 @@ export default function UpdateTripCostsDialog({ trip, onClose, onSaved }: Props)
     setLoading(true);
     setError('');
     try {
-      const [expenseResponse, vendorResponse, fundResponse, categoryResponse] = await Promise.all([
+      const [expenseResponse, vendorResponse, categoryResponse] = await Promise.all([
         apiRequest<TripExpense[]>(`/trips/${tripId}/expenses`),
         apiRequest<ListResponse<VendorSummary> | VendorSummary[]>('/vendors/active?limit=100'),
-        apiRequest<CashFundSummary[]>('/expenses/cash-funds'),
         loadExpenseCategoryNames(),
       ]);
       setExpenses(Array.isArray(expenseResponse) ? expenseResponse : []);
       setVendors(normalizeList(vendorResponse));
-      setFunds(Array.isArray(fundResponse) ? fundResponse : []);
       setSavedCategories(Array.isArray(categoryResponse) ? categoryResponse : []);
     } catch (requestError) {
       setError(requestError instanceof ApiError ? requestError.message : 'Không tải được chi phí chuyến.');
@@ -131,15 +123,20 @@ export default function UpdateTripCostsDialog({ trip, onClose, onSaved }: Props)
     try {
       const body = {
         ...(editingId
-          ? { vendor_id: form.vendor_id ? Number(form.vendor_id) : null, fund_id: form.fund_id ? Number(form.fund_id) : null }
-          : { ...(form.vendor_id ? { vendor_id: Number(form.vendor_id) } : {}), ...(form.fund_id ? { fund_id: Number(form.fund_id) } : {}) }),
+          ? { vendor_id: form.vendor_id ? Number(form.vendor_id) : null }
+          : { ...(form.vendor_id ? { vendor_id: Number(form.vendor_id) } : {}) }),
         category: form.category.trim(),
         amount,
         description: form.description.trim() || undefined,
         receipt_urls: form.receipt_urls,
       };
       if (editingId) await apiRequest(`/expenses/${editingId}`, { method: 'PATCH', body });
-      else await apiRequest('/expenses', { method: 'POST', body: { ...body, trip_id: Number(trip.id) } });
+      else {
+        const request = await apiRequest<{ request_code: string }>('/expenses', { method: 'POST', body: { ...body, trip_id: Number(trip.id) } });
+        onClose();
+        navigate('/finance/payment-requests?q=' + encodeURIComponent(request.request_code));
+        return;
+      }
       await loadData(trip.id);
       resetForm();
       onSaved();
@@ -176,15 +173,8 @@ export default function UpdateTripCostsDialog({ trip, onClose, onSaved }: Props)
               <SearchableSelect value={form.category} options={categoryOptions} onValueChange={(value) => setForm((current) => ({ ...current, category: value }))} placeholder="Chọn loại chi phí" searchPlaceholder="Tìm loại chi phí..." emptyMessage="Chưa có loại chi phí trong danh mục." disabled={saving} className="mt-1 border-border bg-white font-bold" />
             </div>
             <label className="text-[12px] font-bold text-muted-foreground">
-              Sổ quỹ (nếu đã chi)
-              <select value={form.fund_id} onChange={(event) => setForm((current) => ({ ...current, fund_id: event.target.value }))} disabled={saving} className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-[13px] font-bold text-foreground outline-none">
-                <option value="">Chưa chi quỹ / ghi công nợ</option>
-                {funds.map((fund) => <option key={String(fund.id)} value={String(fund.id)}>{[fund.code, fund.name, fund.hub?.code].filter(Boolean).join(' · ')}</option>)}
-              </select>
-            </label>
-            <label className="text-[12px] font-bold text-muted-foreground">
               Số tiền
-              <input inputMode="numeric" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: formatAmountInput(event.target.value) }))} disabled={saving} placeholder="0" className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-right text-[13px] font-extrabold text-foreground outline-none" />
+              <input inputMode="numeric" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: formatAmountInput(event.target.value) }))} disabled={saving || Boolean(editingId && form.fund_id)} placeholder="0" className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-right text-[13px] font-extrabold text-foreground outline-none" />
             </label>
             <label className="text-[12px] font-bold text-muted-foreground">
               Nội dung
@@ -193,7 +183,7 @@ export default function UpdateTripCostsDialog({ trip, onClose, onSaved }: Props)
             <div className="flex gap-2 md:col-span-2 xl:col-span-1">
               <button type="button" onClick={() => void submit()} disabled={saving || uploadingReceipt} className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-[12px] font-extrabold text-white disabled:opacity-60">
                 {saving ? <Loader2 className="animate-spin" size={15} /> : editingId ? <Check size={15} /> : <Plus size={15} />}
-                {editingId ? 'Cập nhật' : 'Thêm'}
+                {editingId ? 'Cập nhật' : 'Gửi đề nghị chi'}
               </button>
               {editingId && <button type="button" onClick={resetForm} disabled={saving} className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-white text-muted-foreground"><X size={15} /></button>}
             </div>

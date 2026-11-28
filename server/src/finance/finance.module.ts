@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ExpensesModule } from '../expenses/expenses.module';
+import { StaffMemberModule } from '../staff-members/staff-member.module';
+import { VendorsModule } from '../vendors/vendors.module';
 import { CashJournalEntryEntity } from '../cash-journal-entries/cash-journal-entry.entity';
 import { HubEntity } from '../hubs/hub.entity';
 import { TripEntity } from '../trips/trip.entity';
@@ -11,9 +14,11 @@ import { FinanceController } from './finance.controller';
 import { FinanceService } from './finance.service';
 import { PaymentRequestEntity } from './payment-request.entity';
 import { FinanceReconciliationEntity } from './reconciliation.entity';
+import { TreasuryService } from './treasury.service';
 
 @Module({
   imports: [
+    ExpensesModule, StaffMemberModule, VendorsModule,
     TypeOrmModule.forFeature([
       FinanceReconciliationEntity,
       CashFundEntity,
@@ -27,7 +32,7 @@ import { FinanceReconciliationEntity } from './reconciliation.entity';
     ]),
   ],
   controllers: [FinanceController],
-  providers: [FinanceService],
+  providers: [FinanceService, TreasuryService],
   exports: [FinanceService],
 })
 export class FinanceModule {}

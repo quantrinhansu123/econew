@@ -24,10 +24,10 @@ describe('accountant waybill navigation', () => {
 describe('director-only payroll navigation', () => {
   const financeGroup = moduleData['/finance'][0];
 
-  it('hides salary advances and payroll from accountants and managers', () => {
+  it('lets accountants propose salary advances and limits payroll to directors', () => {
+    expect(getVisibleItems(financeGroup, ACCOUNTANT).map((item) => item.path)).toContain('/finance/salary-advances');
     for (const roleMask of [ACCOUNTANT, MANAGER]) {
       const paths = getVisibleItems(financeGroup, roleMask).map((item) => item.path);
-      expect(paths).not.toContain('/finance/salary-advances');
       expect(paths).not.toContain('/finance/payroll');
     }
   });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, Building2, Columns3, CreditCard, Edit, History, Loader2, MapPin, PackageOpen, Phone, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ApiError, apiRequest } from '../lib/api';
@@ -312,6 +313,10 @@ export default function NhiemVuGiaoHangPage() {
               className="h-10 w-full rounded-lg border border-border pl-9 pr-3 text-[13px] outline-none focus:ring-2 focus:ring-primary/15"
             />
           </div>
+          {canPrepareDelivery(roleMask) && (isManager || user?.hubs?.some((hub) => hub.code?.toUpperCase() === 'HCM') || hubs.some((hub) => hub.code?.toUpperCase() === 'HCM'
+            && [user?.hub_id, ...(user?.hub_ids || [])].some((id) => String(id) === String(hub.id)))) && (
+            <Link to="/delivery/hcm-runs" className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-[13px] font-bold text-primary"><Truck size={15} /> Chuyến giao HCM</Link>
+          )}
           <FilterSelect icon={<Truck size={15} />} value={statusFilter} onChange={setStatusFilter} label="Trạng thái">
             <option value="AT_DEST_HUB,OUT_FOR_DELIVERY">Tất cả đơn cần giao</option>
             <option value="IN_TRANSIT">Xe đang chạy · lập kế hoạch</option>
@@ -407,6 +412,7 @@ export default function NhiemVuGiaoHangPage() {
             const preparation = waybill.delivery_preparation_status || 'PENDING_CONFIRMATION';
             const isCustomerPickup = waybill.delivery_assignment_type === 'CUSTOMER_PICKUP';
             const canStart = canDispatchDelivery(roleMask) && status === 'AT_DEST_HUB' && preparation === 'READY' && !isCustomerPickup;
+            const needsHcmRun = (waybill.dest_hub?.code || hubs.find((hub) => String(hub.id) === String(waybill.dest_hub_id))?.code)?.toUpperCase() === 'HCM';
             const canPrepare = canPrepareDelivery(roleMask) && ['IN_TRANSIT', 'AT_DEST_HUB'].includes(status);
             const canDeliver = (canCompleteDelivery(roleMask) && status === 'OUT_FOR_DELIVERY')
               || (canConfirmCustomerPickup(roleMask) && status === 'AT_DEST_HUB' && preparation === 'READY' && isCustomerPickup);
@@ -518,7 +524,8 @@ export default function NhiemVuGiaoHangPage() {
                         : preparation === 'PENDING_CONFIRMATION' ? 'Xác nhận / xử lý' : 'Sửa xử lý'}
                     </button>
                   )}
-                  {canStart && (
+                  {canStart && needsHcmRun && <Link className="inline-flex h-8 items-center gap-1 rounded-lg border border-primary px-2.5 text-[11px] font-extrabold text-primary" to={`/delivery/hcm-runs?q=${encodeURIComponent(waybill.waybill_code)}`}><Truck size={13} /> Xếp xe HCM</Link>}
+                  {canStart && !needsHcmRun && (
                     <button
                       type="button"
                       onClick={() => setStatusWaybill(withDeliveryDispatch(waybill))}

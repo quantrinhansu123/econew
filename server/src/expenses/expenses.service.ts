@@ -1,11 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, Repository, type EntityManager } from 'typeorm';
 import { TripStatus } from '../common/enums';
 import { clampPaginationLimit } from '../common/pagination';
 import { Roles, hasRole, isManager } from '../common/roles';
 import { getAssignedHubIds, getDefaultHubId } from '../common/user-hub-scope';
 import { CashFundEntity } from '../finance/cash-fund.entity';
+import { submitPaymentProposal } from '../finance/payment-proposal';
 import { TripEntity } from '../trips/trip.entity';
 import { UserEntity } from '../users/user.entity';
 import { VendorsService } from '../vendors/vendors.service';
@@ -27,17 +28,33 @@ export class ExpensesService {
     private readonly vendorsService: VendorsService,
   ) {}
 
-  async create(dto: CreateExpenseDto, currentUser: UserEntity): Promise<ExpenseEntity> {
+  async propose(dto: CreateExpenseDto, currentUser: UserEntity) {
     this.assertAnyRole(currentUser, EXPENSE_WRITE_ROLES);
     const trip = await this.getTrip(String(dto.trip_id));
+    if (!EXPENSE_CREATABLE_TRIP_STATUSES.includes(trip.status)) throw new BadRequestException('Chuyến không còn nhận chi phí');
+    const vendor = dto.vendor_id == null ? null : await this.getActiveVendor(String(dto.vendor_id));
+    const hubId = this.resolveExpenseHubId(dto.hub_id, null, trip, currentUser);
+    const category = dto.category?.trim() || ExpenseCategory.OTHER;
+    return this.expensesRepository.manager.transaction((manager) => submitPaymentProposal(manager, {
+      amount: dto.amount ?? 0, beneficiary: vendor?.name || trip.driver_name || `Chuyến #${trip.id}`,
+      content: `Chi phí chuyến #${trip.id}`, category, note: dto.description, hubId, vendorId: vendor?.id,
+      attachments: this.normalizeReceiptUrls(dto.receipt_urls), source: 'Chi phí chuyến', sourceType: 'TRIP_EXPENSE',
+      sourceRef: String(trip.id), data: { trip_id: dto.trip_id, vendor_id: dto.vendor_id, hub_id: Number(hubId) },
+    }, currentUser));
+  }
+
+  async create(dto: CreateExpenseDto, currentUser: UserEntity, transaction?: EntityManager): Promise<ExpenseEntity> {
+    this.assertAnyRole(currentUser, transaction ? [...EXPENSE_WRITE_ROLES, Roles.TREASURER] : EXPENSE_WRITE_ROLES);
+    const trip = await this.getTrip(String(dto.trip_id), transaction);
     if (!EXPENSE_CREATABLE_TRIP_STATUSES.includes(trip.status)) {
       throw new BadRequestException('Expenses can only be recorded for an assigned or departed trip');
     }
     if (dto.amount !== undefined && dto.amount < 0) throw new BadRequestException('Amount must not be negative');
-    const vendor = dto.vendor_id != null ? await this.getActiveVendor(String(dto.vendor_id)) : null;
-    const fund = dto.fund_id != null ? await this.getActiveFund(String(dto.fund_id), currentUser) : null;
+    const vendor = dto.vendor_id != null ? await this.getActiveVendor(String(dto.vendor_id), transaction) : null;
+    const fund = dto.fund_id != null ? await this.getActiveFund(String(dto.fund_id), currentUser, transaction) : null;
     const hubId = this.resolveExpenseHubId(dto.hub_id, fund, trip, currentUser);
-    const expense = this.expensesRepository.create({
+    const repository = transaction?.getRepository(ExpenseEntity) ?? this.expensesRepository;
+    const expense = repository.create({
       trip_id: String(dto.trip_id),
       category: dto.category?.trim() || ExpenseCategory.OTHER,
       amount: String(dto.amount ?? 0),
@@ -48,8 +65,8 @@ export class ExpensesService {
       receipt_urls: this.normalizeReceiptUrls(dto.receipt_urls),
       created_by: currentUser.id,
     });
-    const saved = await this.expensesRepository.save(expense);
-    if (saved.vendor_id) await this.vendorsService.refreshPayableBalance(saved.vendor_id);
+    const saved = await repository.save(expense);
+    if (saved.vendor_id) await this.vendorsService.refreshPayableBalance(saved.vendor_id, transaction);
     return saved;
   }
 
@@ -128,6 +145,9 @@ export class ExpensesService {
   async update(id: string, dto: UpdateExpenseDto, currentUser: UserEntity): Promise<ExpenseEntity> {
     this.assertAnyRole(currentUser, EXPENSE_WRITE_ROLES);
     const expense = await this.findOne(id, currentUser);
+    const fundChanged = dto.fund_id !== undefined && String(dto.fund_id ?? '') !== String(expense.fund_id ?? '');
+    const changesPostedAmount = expense.fund_id && dto.amount !== undefined && Number(expense.amount) !== dto.amount;
+    if (fundChanged || changesPostedAmount) throw new ForbiddenException('Không được đổi quỹ hoặc số tiền đã chi bằng thao tác sửa chi phí');
     const previousVendorId = expense.vendor_id;
     if (dto.trip_id !== undefined) {
       const nextTrip = await this.getTrip(String(dto.trip_id));
@@ -170,27 +190,28 @@ export class ExpensesService {
   async remove(id: string, currentUser: UserEntity): Promise<void> {
     this.assertAnyRole(currentUser, [Roles.MANAGER, Roles.DIRECTOR]);
     const expense = await this.findOne(id, currentUser);
+    if (expense.fund_id) throw new ForbiddenException('Không thể xóa chi phí đã chi');
     const vendorId = expense.vendor_id;
     await this.expensesRepository.remove(expense);
     if (vendorId) await this.vendorsService.refreshPayableBalance(vendorId);
   }
 
-  private async getTrip(tripId: string): Promise<TripEntity> {
-    const trip = await this.tripsRepository.findOne({ where: { id: tripId } });
+  private async getTrip(tripId: string, manager?: EntityManager): Promise<TripEntity> {
+    const trip = await (manager?.getRepository(TripEntity) ?? this.tripsRepository).findOne({ where: { id: tripId } });
     if (!trip) throw new NotFoundException('Trip not found');
     return trip;
   }
 
-  private async getActiveVendor(vendorId: string) {
-    const vendor = await this.vendorsService.findOne(vendorId);
+  private async getActiveVendor(vendorId: string, manager?: EntityManager) {
+    const vendor = await this.vendorsService.findOne(vendorId, manager);
     if (String(vendor.status || '').toUpperCase() !== 'ACTIVE') {
       throw new BadRequestException('Vendor must be active');
     }
     return vendor;
   }
 
-  private async getActiveFund(fundId: string, currentUser: UserEntity): Promise<CashFundEntity> {
-    const fund = await this.cashFundsRepository.findOne({ where: { id: fundId, is_active: true }, relations: ['hub'] });
+  private async getActiveFund(fundId: string, currentUser: UserEntity, manager?: EntityManager): Promise<CashFundEntity> {
+    const fund = await (manager?.getRepository(CashFundEntity) ?? this.cashFundsRepository).findOne({ where: { id: fundId, is_active: true }, relations: ['hub'] });
     if (!fund) throw new NotFoundException('Sổ quỹ không tồn tại hoặc đã ngừng sử dụng');
     if (!isManager(currentUser.role_mask) && !hasRole(currentUser.role_mask, Roles.ACCOUNTANT)) {
       const hubIds = getAssignedHubIds(currentUser);

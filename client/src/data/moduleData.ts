@@ -37,6 +37,7 @@ const DISPATCHER = 8;
 const ACCOUNTANT = 16;
 const MANAGER = 32;
 const DIRECTOR = 64;
+const TREASURER = 128;
 
 const WAREHOUSE_ROLES = WAREHOUSE_STAFF | PACKER;
 const DELIVERY_ROLES = DRIVER | DISPATCHER;
@@ -197,9 +198,9 @@ export const moduleGroups: ModuleGroup[] = [
     id: 'finance',
     path: '/finance',
     section: 'Tài chính kế toán',
-    requiredRoleMask: ACCOUNTANT | DIRECTOR,
+    requiredRoleMask: ACCOUNTANT | DIRECTOR | TREASURER,
     items: [
-      { icon: ClipboardCheck, title: 'Đề nghị thanh toán', description: 'Các bộ phận lập đề nghị thanh toán; Kế toán & Giám đốc duyệt chuyển thẳng sang Sổ nhật ký thu chi.', colorScheme: 'emerald', path: '/finance/payment-requests' },
+      { icon: ClipboardCheck, title: 'Đề nghị thanh toán', description: 'Lập, theo dõi đề nghị thanh toán và duyệt chi theo quỹ.', colorScheme: 'emerald', path: '/finance/payment-requests' },
       { icon: ClipboardCheck, title: 'Phê duyệt chi phí xe nội bộ', description: 'Duyệt chi phí phát sinh cho xe công ty.', colorScheme: 'blue', path: '/finance/approve/internal', requiredRoleMask: ACCOUNTANT },
       { icon: CreditCard, title: 'Phê duyệt chi phí NCC', description: 'Duyệt chi phí nhà cung cấp vận tải.', colorScheme: 'purple', path: '/finance/approve/vendor', requiredRoleMask: ACCOUNTANT },
       { icon: Building2, title: 'Công nợ & Thanh toán NCC', description: 'Bảng kê chuyến, phiếu chi và sổ cái dư nợ nhà xe.', colorScheme: 'pink', path: '/finance/vendor-debt', requiredRoleMask: ACCOUNTANT },
@@ -212,7 +213,7 @@ export const moduleGroups: ModuleGroup[] = [
       { icon: BarChart3, title: 'Dashboard thu chi', description: 'Tổng quan dòng tiền thu bill, chi bill và chi NCC.', colorScheme: 'blue', path: '/finance/cashflow-dashboard', requiredRoleMask: ACCOUNTANT | MANAGER_ROLES },
       { icon: Users, title: 'Tổng danh sách nhân sự nội bộ', description: 'Nhập hồ sơ, bộ phận, bưu cục, lương cơ bản và các khoản phụ cấp.', colorScheme: 'blue', path: '/finance/staff', requiredRoleMask: ACCOUNTANT },
       { icon: Clock, title: 'Bảng chấm công', description: 'Chấm ngày công và giờ tăng ca theo từng ngày trong tháng.', colorScheme: 'teal', path: '/finance/attendance', requiredRoleMask: ACCOUNTANT },
-      { icon: Receipt, title: 'Theo dõi tiền tạm ứng lương', description: 'Nhập, chỉnh sửa và kiểm tra lịch sử tạm ứng theo nhân sự.', colorScheme: 'amber', path: '/finance/salary-advances', requiredRoleMask: DIRECTOR, directorOnly: true },
+      { icon: Receipt, title: 'Theo dõi tiền tạm ứng lương', description: 'Nhập, chỉnh sửa và kiểm tra lịch sử tạm ứng theo nhân sự.', colorScheme: 'amber', path: '/finance/salary-advances', requiredRoleMask: ACCOUNTANT | DIRECTOR },
       { icon: BadgeDollarSign, title: 'Tính lương theo ngày công', description: 'Tính lương cơ bản theo ngày công, phụ cấp và giờ tăng ca.', colorScheme: 'emerald', path: '/finance/payroll', requiredRoleMask: DIRECTOR, directorOnly: true },
     ],
   },
@@ -233,7 +234,7 @@ export const moduleGroups: ModuleGroup[] = [
     path: '/admin',
     section: 'Dùng chung',
     items: [
-      { icon: ClipboardCheck, title: 'Đề nghị thanh toán', description: 'Các bộ phận lập đề nghị thanh toán trình Kế toán & Giám đốc duyệt.', colorScheme: 'emerald', path: '/finance/payment-requests' },
+      { icon: ClipboardCheck, title: 'Đề nghị thanh toán', description: 'Lập và theo dõi đề nghị thanh toán.', colorScheme: 'emerald', path: '/finance/payment-requests' },
       { icon: Building2, title: 'Quản lý bưu cục', description: 'Quản lý bưu cục HAN, HCM và thông tin liên quan.', colorScheme: 'blue', path: '/admin/hubs', requiredRoleMask: DIRECTOR },
       { icon: TruckIcon, title: 'Xe nội bộ + tài xế', description: 'Quản lý xe nội bộ HAN/HCM; không gán cố định tài xế vào xe.', colorScheme: 'teal', path: '/admin/trucks', requiredRoleMask: DIRECTOR },
       { icon: Route, title: 'Danh mục tuyến giao', description: 'Mã tuyến dùng khi gán vận đơn và in tồn kho.', colorScheme: 'cyan', path: '/admin/routes', requiredRoleMask: DISPATCHER | MANAGER_ROLES },

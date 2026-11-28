@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, IntersectionType, OmitType, PartialType, PickType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { ArrayUnique, IsArray, IsDate, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min, ValidateNested, IsUrl } from 'class-validator';
 
@@ -63,3 +63,8 @@ export class CreateVendorPaymentDto {
   @Type(() => VendorPaymentAllocationDto)
   allocations?: VendorPaymentAllocationDto[];
 }
+
+export class ProposeVendorPaymentDto extends IntersectionType(
+  OmitType(CreateVendorPaymentDto, ['fund_id'] as const),
+  PartialType(PickType(CreateVendorPaymentDto, ['fund_id'] as const)),
+) {}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, Loader2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Download, Loader2, Truck } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest } from '../lib/api';
+import { getStoredAuthUser } from '../lib/authUser';
 import VendorDetailDialog from './admin/vendors/dialogs/VendorDetailDialog';
 import type { Vendor, VendorListResponse } from './admin/vendors/types';
 import { IncomingTripTable } from './warehouse/incoming/IncomingTripTable';
@@ -51,6 +52,9 @@ export default function WarehouseIncomingPage({
   emptyText = 'Chưa có chuyến xe.',
 }: WarehouseIncomingPageProps = {}) {
   const navigate = useNavigate();
+  const user = useMemo(getStoredAuthUser, []);
+  const role = user?.role_mask ?? 0;
+  const showHcmRuns = Boolean(role & (32 | 64)) || Boolean((role & (1 | 2 | 8)) && user?.hubs?.some((hub) => hub.code?.toUpperCase() === 'HCM'));
   const { trips, isLoading, error, updatedAt, refresh, updateTrip } = useIncomingTrips({ source: mode });
   const [keyword, setKeyword] = useState('');
   const [workspaceTripId, setWorkspaceTripId] = useState<string | null>(null);
@@ -365,6 +369,7 @@ export default function WarehouseIncomingPage({
         headerActions={mode === 'overview' ? (
           <>
             <VehicleManifestButton />
+            {showHcmRuns && <Link to="/delivery/hcm-runs" className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-white px-3 text-[12px] font-extrabold text-primary"><Truck size={15} /> Chuyến giao HCM</Link>}
             <button
               type="button"
               onClick={handleDownloadExcel}

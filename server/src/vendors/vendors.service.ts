@@ -4,8 +4,9 @@ import { Brackets, EntityManager, In, IsNull, Raw, Repository } from 'typeorm';
 import { clampPaginationLimit } from '../common/pagination';
 import { TripStatus, VendorTripPaymentStatus } from '../common/enums';
 import { Roles, isManager } from '../common/roles';
-import { getAssignedHubIds } from '../common/user-hub-scope';
+import { getAssignedHubIds, getDefaultHubId } from '../common/user-hub-scope';
 import { CashFundEntity } from '../finance/cash-fund.entity';
+import { submitPaymentProposal } from '../finance/payment-proposal';
 import { ManifestWaybillEntity } from '../manifests/manifest-waybill.entity';
 import { ExpenseEntity } from '../expenses/expense.entity';
 import { TripEntity } from '../trips/trip.entity';
@@ -83,8 +84,8 @@ export class VendorsService {
     return this.findAll({ ...query, status: 'ACTIVE' });
   }
 
-  async findOne(id: string) {
-    const vendor = await this.vendorsRepository.findOne({ where: { id } });
+  async findOne(id: string, manager?: EntityManager) {
+    const vendor = await (manager?.getRepository(VendorEntity) ?? this.vendorsRepository).findOne({ where: { id } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     return vendor;
   }
@@ -283,13 +284,37 @@ export class VendorsService {
     return { items, summary, meta: { total, page, limit, total_pages: Math.ceil(total / limit) } };
   }
 
-  async bulkUpdateTripVendorPayment(dto: BulkUpdateTripVendorPaymentDto, currentUser: UserEntity) {
+  async proposeTripVendorPayment(dto: BulkUpdateTripVendorPaymentDto, currentUser: UserEntity) {
     this.assertRole(currentUser, [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR]);
+    const ids = [...new Set(dto.trip_ids.map(String))];
+    const trips = await this.tripsRepository.find({ where: { id: In(ids) }, relations: ['truck', 'vendor'] });
+    if (trips.length !== ids.length) throw new NotFoundException('Không tìm thấy tất cả chuyến xe');
+    const vendorIds = [...new Set(trips.map((trip) => this.resolveTripVendorId(trip)))];
+    const vendorId = vendorIds[0];
+    if (vendorIds.length !== 1 || !vendorId) throw new BadRequestException('Chọn các chuyến của cùng một nhà cung cấp');
+    const vendor = await this.findOne(vendorId);
+    const ordered = ids.map((id) => trips.find((trip) => String(trip.id) === id)!);
+    const remaining = ordered.reduce((sum, trip) => sum + Math.max(0, this.tripCost(trip) - this.toNumber(trip.vendor_paid_amount)), 0);
+    const amount = dto.payment_amount ?? (dto.payment_status === VendorTripPaymentStatus.PAID ? remaining : dto.paid_amount ?? 0);
+    if (dto.payment_status === VendorTripPaymentStatus.UNPAID || amount <= 0) throw new BadRequestException('Nhập số tiền muốn đề nghị chi');
+    this.buildPaymentAllocations(amount, ordered, dto.allocations);
+    const hubId = getDefaultHubId(currentUser) || ordered[0].start_hub_id;
+    return this.paymentsRepository.manager.transaction((manager) => submitPaymentProposal(manager, {
+      amount, beneficiary: vendor.name || vendor.code || `NCC #${vendorId}`, content: `Cước chuyến ${ids.map(id => `#${id}`).join(', ')}`.slice(0, 1000),
+      category: dto.cost_category || 'Thanh toán cước chuyến', note: dto.payment_note, hubId, vendorId,
+      attachments: dto.proof_image_url ? [dto.proof_image_url] : [], source: 'Chi trả xe',
+      sourceType: 'TRIP_VENDOR_PAYMENT', sourceRef: ids.length === 1 ? ids[0] : `NCC-${vendorId}`,
+      data: { trip_ids: dto.trip_ids, payment_status: dto.payment_status, allocations: dto.allocations },
+    }, currentUser));
+  }
+
+  async bulkUpdateTripVendorPayment(dto: BulkUpdateTripVendorPaymentDto, currentUser: UserEntity, transaction?: EntityManager, expectedVendorId?: string) {
+    this.assertRole(currentUser, [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR, ...(transaction ? [Roles.TREASURER] : [])]);
     const tripIds = [...new Set(dto.trip_ids.map((id) => String(id)))];
-    const trips = await this.tripsRepository.find({ where: { id: In(tripIds) }, relations: ['truck', 'vendor'] });
+    const trips = await (transaction?.getRepository(TripEntity) ?? this.tripsRepository).find({ where: { id: In(tripIds) }, relations: ['truck', 'vendor'] });
     if (trips.length !== tripIds.length) throw new NotFoundException('One or more trips not found');
-    const fund = dto.fund_id ? await this.findActiveCashFund(dto.fund_id, currentUser) : null;
-    await this.runInTransaction(async (manager) => {
+    const fund = dto.fund_id ? await this.findActiveCashFund(dto.fund_id, currentUser, transaction) : null;
+    const paymentId = await this.runInTransaction(async (manager) => {
       const paymentsRepository = manager?.getRepository(VendorPaymentEntity) ?? this.paymentsRepository;
       const allocationsRepository = manager?.getRepository(VendorPaymentAllocationEntity) ?? this.paymentAllocationsRepository;
       const tripsRepository = manager?.getRepository(TripEntity) ?? this.tripsRepository;
@@ -299,6 +324,7 @@ export class VendorsService {
       const vendorIds = [...new Set(orderedTrips.map((trip) => this.resolveTripVendorId(trip)).filter(Boolean))] as string[];
       if (vendorIds.length > 1) throw new BadRequestException('Một phiếu chi chỉ được gắn các chuyến của cùng một NCC');
       const vendorId = vendorIds[0] ?? null;
+      if (expectedVendorId && vendorId !== expectedVendorId) throw new ConflictException('Nhà cung cấp của chuyến đã thay đổi sau khi lập đề nghị');
 
       // payment_amount is the amount of this payment. paid_amount remains
       // accepted as the old "target total paid" contract for integrations.
@@ -347,6 +373,7 @@ export class VendorsService {
       }
 
       const totalIncrease = [...incrementByTrip.values()].reduce((sum, amount) => sum + amount, 0);
+      let savedPaymentId: string | undefined;
       if (totalIncrease > 0) {
         if (!fund) throw new BadRequestException('Vui lòng chọn sổ quỹ chi tiền');
         if (!vendorId) throw new BadRequestException('Các chuyến đã chọn chưa gán nhà cung cấp');
@@ -361,6 +388,7 @@ export class VendorsService {
           created_by: currentUser.id,
           trips: orderedTrips.filter((trip) => incrementByTrip.has(String(trip.id))),
         }));
+        savedPaymentId = payment.id;
         if (allocationsRepository) {
           await allocationsRepository.save([...incrementByTrip.entries()].map(([tripId, amount]) => allocationsRepository.create({
             payment_id: String(payment.id),
@@ -392,9 +420,10 @@ export class VendorsService {
       }
 
       for (const changedVendorId of changedVendorIds) await this.refreshPayableBalance(changedVendorId, manager);
-    });
+      return savedPaymentId;
+    }, transaction);
 
-    return { updated_count: trips.length, trip_ids: tripIds };
+    return { updated_count: trips.length, trip_ids: tripIds, ...(paymentId ? { payment_id: paymentId } : {}) };
   }
 
   async listPayments(vendorId: string) {
@@ -460,15 +489,28 @@ export class VendorsService {
     };
   }
 
-  async recordPayment(vendorId: string, dto: CreateVendorPaymentDto, currentUser: UserEntity) {
+  async proposeVendorPayment(vendorId: string, dto: Omit<CreateVendorPaymentDto, 'fund_id'>, currentUser: UserEntity, periodId?: string) {
     this.assertRole(currentUser, [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR]);
     const vendor = await this.findOne(vendorId);
+    if (dto.trip_ids?.length && !periodId) this.buildPaymentAllocations(dto.amount, await this.validateTripsForVendor(vendorId, dto.trip_ids.map(String)), dto.allocations);
+    return this.paymentsRepository.manager.transaction((manager) => submitPaymentProposal(manager, {
+      amount: dto.amount, beneficiary: vendor.name || vendor.code || `NCC #${vendorId}`, content: periodId ? `Thanh toán kỳ công nợ NCC #${periodId}` : `Thanh toán NCC ${vendor.name || vendor.code || vendorId}`,
+      category: dto.cost_category, note: dto.description, date: dto.payment_date?.toISOString().slice(0, 10), hubId: getDefaultHubId(currentUser), vendorId,
+      attachments: dto.proof_image_url ? [dto.proof_image_url] : [], source: 'Trả NCC',
+      sourceType: periodId ? 'VENDOR_SETTLEMENT' : 'VENDOR_PAYMENT', sourceRef: periodId || vendorId,
+      data: { vendor_id: vendorId, period_id: periodId, trip_ids: dto.trip_ids, allocations: dto.allocations },
+    }, currentUser));
+  }
+
+  async recordPayment(vendorId: string, dto: CreateVendorPaymentDto, currentUser: UserEntity, transaction?: EntityManager) {
+    this.assertRole(currentUser, [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR, ...(transaction ? [Roles.TREASURER] : [])]);
+    await this.findOne(vendorId, transaction);
     if (dto.amount <= 0) throw new BadRequestException('Payment amount must be positive');
-    const fund = await this.findActiveCashFund(dto.fund_id, currentUser);
+    const fund = await this.findActiveCashFund(dto.fund_id, currentUser, transaction);
 
     let linkedTrips: TripEntity[] = [];
     if (dto.trip_ids?.length) {
-      linkedTrips = await this.validateTripsForVendor(vendorId, dto.trip_ids.map(String));
+      linkedTrips = await this.validateTripsForVendor(vendorId, dto.trip_ids.map(String), transaction);
     }
 
     const payment = await this.runInTransaction(async (manager) => {
@@ -512,8 +554,9 @@ export class VendorsService {
 
       await this.refreshPayableBalance(vendorId, manager);
       return savedPayment;
-    });
+    }, transaction);
 
+    if (transaction) return payment;
     return this.paymentsRepository.findOne({
       where: { id: payment.id },
       relations: ['trips', 'allocations', 'creator', 'fund'],
@@ -662,8 +705,8 @@ export class VendorsService {
     return qb.orderBy('payment.payment_date', 'DESC').getMany();
   }
 
-  private async validateTripsForVendor(vendorId: string, tripIds: string[]): Promise<TripEntity[]> {
-    const trips = await this.tripsRepository.find({
+  private async validateTripsForVendor(vendorId: string, tripIds: string[], manager?: EntityManager): Promise<TripEntity[]> {
+    const trips = await (manager?.getRepository(TripEntity) ?? this.tripsRepository).find({
       where: { id: In(tripIds) },
       relations: ['truck', 'vendor'],
     });
@@ -1004,7 +1047,8 @@ export class VendorsService {
     return values;
   }
 
-  private async runInTransaction<T>(work: (manager?: EntityManager) => Promise<T>): Promise<T> {
+  private async runInTransaction<T>(work: (manager?: EntityManager) => Promise<T>, transaction?: EntityManager): Promise<T> {
+    if (transaction) return work(transaction);
     const repositoryManager = this.paymentsRepository.manager;
     if (!repositoryManager?.transaction) return work(undefined);
     return repositoryManager.transaction((manager) => work(manager));
@@ -1024,8 +1068,8 @@ export class VendorsService {
     return lockedTrips;
   }
 
-  private async findActiveCashFund(fundId: string, currentUser: UserEntity) {
-    const fund = await this.paymentsRepository.manager.getRepository(CashFundEntity).findOne({
+  private async findActiveCashFund(fundId: string, currentUser: UserEntity, manager?: EntityManager) {
+    const fund = await (manager ?? this.paymentsRepository.manager).getRepository(CashFundEntity).findOne({
       where: { id: fundId, is_active: true },
       relations: ['hub'],
     });

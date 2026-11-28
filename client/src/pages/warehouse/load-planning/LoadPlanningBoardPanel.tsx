@@ -6,7 +6,6 @@ import { clsx } from 'clsx';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../../lib/api';
 import { FilterSelect } from '../../../components/ui/FilterSelect';
-import CashFundSelect from '../../../components/finance/CashFundSelect';
 import type { AuthUserProfile } from '../../login/types';
 import LoadPlanningTruckBoard from './LoadPlanningTruckBoard';
 import BulkSplitLoadStatusControl from '../splits/BulkSplitLoadStatusControl';
@@ -529,10 +528,10 @@ function ArrivalTruckDetailDialog({
   onClose: () => void;
   onStatusUpdated: () => void;
 }) {
+  const navigate = useNavigate();
   const [isSpendOpen, setIsSpendOpen] = useState(false);
   const [isStatementOpen, setIsStatementOpen] = useState(false);
   const [spendAmount, setSpendAmount] = useState('');
-  const [spendFundId, setSpendFundId] = useState('');
   const [spendDate, setSpendDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [spendType, setSpendType] = useState(vendorExpenseTypes[0]);
   const [expenseCategoryOptions, setExpenseCategoryOptions] = useState<string[]>(vendorExpenseTypes);
@@ -580,7 +579,6 @@ function ArrivalTruckDetailDialog({
 
   const openSpendDialog = () => {
     setSpendAmount('');
-    setSpendFundId('');
     setSpendDate(new Date().toISOString().slice(0, 10));
     setSpendType(vendorExpenseTypes[0]);
     setSpendNote(`Chi theo bảng kê ${truck.manifest_code || truckLabel}`);
@@ -598,27 +596,22 @@ function ArrivalTruckDetailDialog({
       setSpendError('Nhập số tiền chi lớn hơn 0.');
       return;
     }
-    if (!spendFundId) {
-      setSpendError('Vui lòng chọn sổ quỹ chi tiền.');
-      return;
-    }
     setIsSubmittingSpend(true);
     setSpendError('');
     try {
-      await apiRequest(`/vendors/${vendorId}/payments`, {
+      const request = await apiRequest<{ request_code: string }>(`/vendors/${vendorId}/payments`, {
         method: 'POST',
         body: {
           payment_date: new Date(`${spendDate || new Date().toISOString().slice(0, 10)}T12:00:00`).toISOString(),
           amount,
-          fund_id: spendFundId,
           cost_category: spendType,
           description: `[${spendType}] ${spendNote.trim() || `Chi theo bảng kê ${truck.manifest_code || truckLabel}`}`,
         },
       });
       setIsSpendOpen(false);
-      onStatusUpdated();
+      navigate(`/finance/payment-requests?q=${encodeURIComponent(request.request_code)}`);
     } catch (error) {
-      setSpendError(error instanceof ApiError ? error.message : 'Không lưu được phiếu chi.');
+      setSpendError(error instanceof ApiError ? error.message : 'Không gửi được đề nghị chi.');
     } finally {
       setIsSubmittingSpend(false);
     }
@@ -691,7 +684,6 @@ function ArrivalTruckDetailDialog({
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[150px_190px_220px_1fr_160px]">
               <label className="text-[12px] font-bold text-muted-foreground">Ngày chi<input type="date" value={spendDate} onChange={(event) => setSpendDate(event.target.value)} className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-[13px] font-bold text-foreground outline-none" /></label>
               <label className="text-[12px] font-bold text-muted-foreground">Loại chi<select value={spendType} onChange={(event) => setSpendType(event.target.value)} className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-[13px] font-bold text-foreground outline-none">{expenseCategoryOptions.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
-              <CashFundSelect value={spendFundId} onChange={(value) => { setSpendFundId(value); setSpendError(''); }} label="Sổ quỹ chi tiền" />
               <label className="text-[12px] font-bold text-muted-foreground">Ghi chú<input value={spendNote} onChange={(event) => setSpendNote(event.target.value)} className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-[13px] font-bold text-foreground outline-none" /></label>
               <label className="text-[12px] font-bold text-muted-foreground">Số tiền<input inputMode="numeric" value={spendAmount} onChange={(event) => setSpendAmount(formatDonGia(event.target.value))} placeholder="VD: 500.000" className="mt-1 h-10 w-full rounded-xl border border-border bg-white px-3 text-right text-[13px] font-bold text-foreground outline-none" /></label>
             </div>
@@ -699,7 +691,7 @@ function ArrivalTruckDetailDialog({
             {!vendorId && <p className="mt-2 text-[12px] font-bold text-amber-700">Xe này chưa liên kết nhà cung cấp, cần gán NCC cho xe trước khi lập phiếu chi.</p>}
             <div className="mt-3 flex justify-end gap-2">
               <button type="button" onClick={() => setIsSpendOpen(false)} className="h-10 rounded-xl border border-border bg-white px-4 text-[13px] font-extrabold text-muted-foreground hover:bg-muted">Hủy</button>
-              <button type="button" disabled={isSubmittingSpend || !vendorId} onClick={() => void submitSpend()} className="inline-flex h-10 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-[13px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60">{isSubmittingSpend ? <Loader2 className="animate-spin" size={16} /> : <Receipt size={16} />}Lưu phiếu chi</button>
+              <button type="button" disabled={isSubmittingSpend || !vendorId} onClick={() => void submitSpend()} className="inline-flex h-10 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-[13px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60">{isSubmittingSpend ? <Loader2 className="animate-spin" size={16} /> : <Receipt size={16} />}Gửi đề nghị chi</button>
             </div>
           </div>
         )}

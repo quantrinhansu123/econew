@@ -4,6 +4,7 @@ import { Brackets, LessThanOrEqual, Repository, type EntityManager } from 'typeo
 import { CashJournalEntryEntity } from '../cash-journal-entries/cash-journal-entry.entity';
 import { getAssignedHubIds } from '../common/user-hub-scope';
 import { isDirector, isManager } from '../common/roles';
+import { submitPaymentProposal } from '../finance/payment-proposal';
 import { CashFundEntity } from '../finance/cash-fund.entity';
 import { HubEntity } from '../hubs/hub.entity';
 import { UserEntity } from '../users/user.entity';
@@ -297,10 +298,26 @@ export class StaffMemberService {
     return qb.getMany();
   }
 
-  async createSalaryAdvance(dto: CreateSalaryAdvanceDto, currentUser: UserEntity) {
+  async proposeSalaryAdvance(dto: Omit<CreateSalaryAdvanceDto, 'fund_id'>, currentUser: UserEntity) {
+    const staff = await this.staffRepository.findOne({ where: { id: dto.staff_member_id } });
+    if (!staff || staff.employment_status !== 'ACTIVE') throw new NotFoundException('Nhân sự không tồn tại hoặc đã nghỉ');
+    const hubId = dto.hub_id || staff.hub_id;
+    if (!hubId) throw new BadRequestException('Vui lòng chọn bưu cục cho khoản tạm ứng');
+    if (!isManager(currentUser.role_mask) && !getAssignedHubIds(currentUser).includes(String(hubId))) {
+      throw new ForbiddenException('Không được đề nghị ứng lương tại bưu cục khác');
+    }
+    return this.staffRepository.manager.transaction((manager) => submitPaymentProposal(manager, {
+      amount: dto.amount, beneficiary: staff.full_name, content: `Tạm ứng lương ${staff.full_name}`,
+      category: '334-Phải trả người lao động', note: dto.note, date: dto.advance_date, hubId: String(hubId),
+      source: 'Tạm ứng lương', sourceType: 'SALARY_ADVANCE', sourceRef: staff.id,
+      data: { staff_member_id: staff.id, advance_date: dto.advance_date, hub_id: String(hubId) },
+    }, currentUser));
+  }
+
+  async createSalaryAdvance(dto: CreateSalaryAdvanceDto, currentUser: UserEntity, transaction?: EntityManager) {
     const [staff, fund] = await Promise.all([
-      this.staffRepository.findOne({ where: { id: dto.staff_member_id }, relations: ['hub'] }),
-      this.cashFundRepository.findOne({ where: { id: dto.fund_id, is_active: true }, relations: ['hub'] }),
+      (transaction?.getRepository(StaffMemberEntity) ?? this.staffRepository).findOne({ where: { id: dto.staff_member_id }, relations: ['hub'] }),
+      (transaction?.getRepository(CashFundEntity) ?? this.cashFundRepository).findOne({ where: { id: dto.fund_id, is_active: true }, relations: ['hub'] }),
     ]);
     if (!staff || staff.employment_status !== 'ACTIVE') throw new NotFoundException('Nhân sự không tồn tại hoặc đã nghỉ');
     if (!fund) throw new NotFoundException('Sổ quỹ không tồn tại hoặc đã ngừng sử dụng');
@@ -310,7 +327,7 @@ export class StaffMemberService {
     if (!isManager(currentUser.role_mask) && !getAssignedHubIds(currentUser).includes(String(hubId))) {
       throw new BadRequestException('Không được chi tạm ứng tại bưu cục khác');
     }
-    return this.staffRepository.manager.transaction(async (manager) => {
+    const persist = async (manager: EntityManager) => {
       const journal = await manager.getRepository(CashJournalEntryEntity).save(manager.getRepository(CashJournalEntryEntity).create({
         entry_date: dto.advance_date,
         voucher_type: 'Chi',
@@ -348,7 +365,8 @@ export class StaffMemberService {
         changed_by_name: this.userDisplayName(currentUser),
       }));
       return advance;
-    });
+    };
+    return transaction ? persist(transaction) : this.staffRepository.manager.transaction(persist);
   }
 
   async getSalaryAdvanceSummary(staffMemberId: string, month: string) {

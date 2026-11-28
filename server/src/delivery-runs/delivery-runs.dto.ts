@@ -1,0 +1,30 @@
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+
+export class CreateDeliveryRunDto {
+  @IsIn(['INTERNAL', 'PARTNER']) assignment_type: 'INTERNAL' | 'PARTNER';
+  @IsOptional() @Matches(/^\d+$/) truck_id?: string;
+  @IsOptional() @Matches(/^\d+$/) vendor_id?: string;
+  @IsOptional() @Matches(/^\d+$/) driver_id?: string;
+  @IsOptional() @IsString() @MaxLength(255) driver_name?: string;
+  @IsOptional() @IsString() @MaxLength(32) license_plate?: string;
+  @IsDateString() planned_departure_at: string;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999_999_999_999) freight?: number;
+}
+
+export class DeliveryRunTasksDto {
+  @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @Matches(/^(waybill|split):\d+$/, { each: true }) task_keys: string[];
+}
+
+export const DELIVERY_EXPENSE_LABELS = { FREIGHT: 'Cước xe đối tác', FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác' };
+
+export class CreateDeliveryRunExpenseDto {
+  @IsIn(['FUEL', 'ROAD', 'VETC', 'OTHER']) kind: Exclude<keyof typeof DELIVERY_EXPENSE_LABELS, 'FREIGHT'>;
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(999_999_999_999) amount: number;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
+export class ProposeDeliveryRunExpenseDto {
+  @IsString() @MaxLength(255) cost_category: string;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}

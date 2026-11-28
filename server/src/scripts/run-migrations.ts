@@ -435,6 +435,7 @@ const baselineLegacyDatabase = async (dataSource: DataSource): Promise<boolean> 
     const name = migration.name || migration.constructor.name;
     const timestampMatch = name.match(/(\d{13})$/);
     if (!timestampMatch) throw new Error(`Migration name has no timestamp: ${name}`);
+    if (['1835000000000', '1839000000000', '1840000000000'].includes(timestampMatch[1])) continue;
     await dataSource.query(
       `INSERT INTO "migrations" ("timestamp", "name") VALUES ($1, $2)`,
       [timestampMatch[1], name],
@@ -487,7 +488,6 @@ async function main() {
     await ensurePartnerFleetDirectory(dataSource);
     if (wasBaselined) {
       await dataSource.query(`ALTER TYPE waybills_customer_payment_status_enum ADD VALUE IF NOT EXISTS 'NO_CHARGE'`);
-      return;
     }
     const executed = await dataSource.runMigrations({ transaction: 'each' });
 

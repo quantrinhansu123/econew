@@ -6,7 +6,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/roles';
 import { UserEntity } from '../users/user.entity';
-import { CreateVendorPaymentDto } from './dto/create-vendor-payment.dto';
+import { ProposeVendorPaymentDto } from './dto/create-vendor-payment.dto';
 import { BulkDeleteVendorPaymentsDto } from './dto/bulk-delete-vendor-payments.dto';
 import { BulkUpdateTripVendorPaymentDto } from './dto/bulk-update-trip-vendor-payment.dto';
 import { QueryVendorDebtDto } from './dto/query-vendor-debt.dto';
@@ -62,7 +62,7 @@ export class VendorsController {
   @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
   @ApiOperation({ summary: 'Cập nhật trạng thái thanh toán nhiều chuyến NCC' })
   bulkUpdateTripPaymentStatus(@Body() dto: BulkUpdateTripVendorPaymentDto, @CurrentUser() currentUser: UserEntity) {
-    return this.vendorsService.bulkUpdateTripVendorPayment(dto, currentUser);
+    return this.vendorsService.proposeTripVendorPayment(dto, currentUser);
   }
 
   @Get('payments')
@@ -110,8 +110,8 @@ export class VendorsController {
   @Post(':id/payments')
   @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
   @ApiOperation({ summary: 'Ghi nhận thanh toán cho NCC (có thể nhiều đợt)' })
-  recordPayment(@Param('id') id: string, @Body() dto: CreateVendorPaymentDto, @CurrentUser() currentUser: UserEntity) {
-    return this.vendorsService.recordPayment(id, dto, currentUser);
+  recordPayment(@Param('id') id: string, @Body() dto: ProposeVendorPaymentDto, @CurrentUser() currentUser: UserEntity) {
+    return this.vendorsService.proposeVendorPayment(id, dto, currentUser);
   }
 
   @Get(':id')

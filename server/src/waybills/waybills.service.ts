@@ -1175,30 +1175,54 @@ export class WaybillsService {
   }
 
   async updateStatus(id: string, dto: UpdateWaybillStatusDto, currentUser: UserEntity): Promise<WaybillRecord> {
-    if (dto.status !== WaybillStatus.OUT_FOR_DELIVERY || !dto.assignment_type) return this.performUpdateStatus(id, dto, currentUser);
+    if (dto.status !== WaybillStatus.OUT_FOR_DELIVERY) return this.performUpdateStatus(id, dto, currentUser);
     const vendorIds = new Set<string>();
     const result = await this.dataSource.transaction(async manager => {
       // Use the same lock as plan edits, so a handover cannot overwrite a newer plan.
       await manager.getRepository(WaybillEntity).findOne({ where: { id, deleted_at: IsNull() }, lock: { mode: 'pessimistic_write' } });
-      const transactional = new WaybillsService(
-        manager.getRepository(WaybillEntity), manager.getRepository(WaybillChangeLogEntity), manager.getRepository(HubEntity),
-        manager.getRepository(WaybillSplitEntity), manager.getRepository(TripEntity), manager.getRepository(TruckEntity),
-        manager.getRepository(UserEntity), manager.getRepository(VendorEntity), manager.getRepository(ManifestEntity),
-        manager.getRepository(ManifestWaybillEntity), manager.getRepository(WaybillCashVoucherEntity),
-        this.dataSource, this.ordersService, this.vendorsService,
-      );
-      return transactional.performUpdateStatus(id, dto, currentUser, vendorIds);
+      return this.withManager(manager).performUpdateStatus(id, dto, currentUser, vendorIds);
     });
     await Promise.all([...vendorIds].map(vendorId => this.vendorsService.refreshPayableBalance(vendorId)));
     return result;
   }
 
-  private async performUpdateStatus(id: string, dto: UpdateWaybillStatusDto, currentUser: UserEntity, deferredVendors?: Set<string>): Promise<WaybillRecord> {
+  async handoverDeliveryRun(manager: EntityManager,
+    tasks: Array<{ waybill_id: string; split_id: string | null; trip_id: string | null }>,
+    run: { assignment_type: 'INTERNAL' | 'PARTNER'; truck_id: string | null; vendor_id: string | null; driver_id: string | null; driver_name: string; license_plate: string },
+    user: UserEntity) {
+    const service = this.withManager(manager);
+    const vendors = new Set<string>();
+    for (const task of tasks) {
+      await service.performUpdateStatus(task.waybill_id, {
+        status: WaybillStatus.OUT_FOR_DELIVERY, assignment_type: run.assignment_type,
+        truck_id: run.truck_id ?? undefined, vendor_id: run.vendor_id ?? undefined, driver_id: run.driver_id ?? undefined,
+        driver_name: run.driver_name, license_plate: run.license_plate, delivery_cost: 0,
+        split_id: task.split_id ?? undefined, trip_id: task.trip_id ?? undefined,
+      }, user, vendors, true);
+    }
+    for (const vendorId of vendors) await this.vendorsService.refreshPayableBalance(vendorId, manager);
+  }
+
+  private withManager(manager: EntityManager) {
+    return new WaybillsService(
+      manager.getRepository(WaybillEntity), manager.getRepository(WaybillChangeLogEntity), manager.getRepository(HubEntity),
+      manager.getRepository(WaybillSplitEntity), manager.getRepository(TripEntity), manager.getRepository(TruckEntity),
+      manager.getRepository(UserEntity), manager.getRepository(VendorEntity), manager.getRepository(ManifestEntity),
+      manager.getRepository(ManifestWaybillEntity), manager.getRepository(WaybillCashVoucherEntity),
+      this.dataSource, this.ordersService, this.vendorsService,
+    );
+  }
+
+  private async performUpdateStatus(id: string, dto: UpdateWaybillStatusDto, currentUser: UserEntity, deferredVendors?: Set<string>, deliveryRun = false): Promise<WaybillRecord> {
     const waybill = await this.findEditable(id, currentUser);
     const auditBefore = this.buildAuditSnapshot(waybill);
     const previousLastMileVendorId = waybill.last_mile_vendor_id;
     if (dto.status === WaybillStatus.RETURNED && !dto.failure_reason?.trim()) {
       throw new BadRequestException('Phải nhập lý do giao hàng không thành công');
+    }
+    if (dto.status === WaybillStatus.OUT_FOR_DELIVERY && !deliveryRun) {
+      const hub = waybill.dest_hub || await this.hubsRepository.findOne({ where: { id: String(waybill.dest_hub_id) } });
+      if (hub?.code?.toUpperCase() === 'HCM') throw new ConflictException('Xếp vận đơn vào chuyến giao HCM trước khi bàn giao');
     }
     if (dto.status === WaybillStatus.OUT_FOR_DELIVERY && dto.assignment_type) {
       if (!this.hasAnyRole(currentUser, [Roles.DISPATCHER, Roles.MANAGER, Roles.DIRECTOR])) {

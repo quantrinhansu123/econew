@@ -6,6 +6,7 @@ export const ROLE_BITS = [
   { value: 16, label: 'ACCOUNTANT' },
   { value: 32, label: 'MANAGER' },
   { value: 64, label: 'DIRECTOR' },
+  { value: 128, label: 'Thủ quỹ' },
 ] as const;
 
 export type RoleBit = typeof ROLE_BITS[number]['value'];

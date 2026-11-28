@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, IsUrl, MaxLength, Min } from 'class-validator';
 
 export class CreatePaymentRequestDto {
   @ApiPropertyOptional()
@@ -115,14 +115,28 @@ export class ApprovePaymentRequestDto {
   @ApiPropertyOptional()
   @IsOptional()
   post_to_journal?: boolean;
+
+  @IsOptional()
+  @IsUrl({ require_protocol: true })
+  @MaxLength(500)
+  proof_image_url?: string;
 }
 
 export class RejectPaymentRequestDto {
-  @ApiPropertyOptional()
-  @IsOptional()
+  @ApiProperty()
   @IsString()
+  @IsNotEmpty()
   @MaxLength(500)
-  reason?: string;
+  reason: string;
+}
+
+export class ResubmitPaymentRequestDto {
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0.01) amount?: number;
+  @IsString() @IsNotEmpty() @MaxLength(255) cost_category: string;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(6) @IsUrl({ require_protocol: true }, { each: true }) @MaxLength(1000, { each: true }) attachment_urls?: string[];
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) beneficiary_name?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(1000) content?: string;
 }
 
 export class QueryPaymentRequestsDto {

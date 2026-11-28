@@ -4,7 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { Brackets, FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
 import { RemittanceStatus, TripStatus, WaybillState } from '../common/enums';
 import { clampPaginationLimit } from '../common/pagination';
-import { Roles, hasRole, isDirector, isManager } from '../common/roles';
+import { MAX_ROLE_MASK, Roles, hasRole, isDirector, isManager } from '../common/roles';
 import { HubEntity } from '../hubs/hub.entity';
 import { ManifestEntity } from '../manifests/manifest.entity';
 import { ReconciliationEntity } from '../reconciliations/reconciliation.entity';
@@ -26,7 +26,6 @@ export type SafeUser = Omit<UserEntity, 'password_hash' | 'refresh_token' | 'use
   hub_ids: string[];
 };
 
-const VALID_ROLE_MASK = Roles.WAREHOUSE | Roles.PACKER | Roles.DRIVER | Roles.DISPATCHER | Roles.ACCOUNTANT | Roles.MANAGER | Roles.DIRECTOR;
 const ACTIVE_TRIP_STATUSES = [TripStatus.PLANNED, TripStatus.IN_TRANSIT];
 const ACTIVE_WAYBILL_STATES = [WaybillState.RECEIVED, WaybillState.IN_WAREHOUSE, WaybillState.MANIFEST_CLOSED, WaybillState.LOADED, WaybillState.IN_TRANSIT, WaybillState.AT_DEST_HUB, WaybillState.OUT_FOR_DELIVERY];
 
@@ -48,6 +47,7 @@ export class UsersService {
   async create(dto: CreateUserDto, actor?: UserEntity): Promise<SafeUser> {
     this.assertCanManageSalary(dto.monthly_salary, actor);
     this.validateRoleMask(dto.role_mask);
+    if (!isDirector(actor?.role_mask ?? 0) && hasRole(dto.role_mask, Roles.TREASURER)) throw new ForbiddenException('Chỉ Giám đốc được cấp quyền Thủ quỹ');
     const email = this.normalizeEmail(dto.email);
     const phone = this.normalizePhone(dto.phone);
     await this.ensureUniqueUser(email, phone);
@@ -144,6 +144,7 @@ export class UsersService {
 
     const user = await this.getUserOrThrow(id);
     if (actor && !isDirector(actor.role_mask) && hasRole(user.role_mask, Roles.DIRECTOR) && !hasRole(dto.role_mask, Roles.DIRECTOR)) throw new ForbiddenException('Only directors can remove director role');
+    if (!isDirector(actor?.role_mask ?? 0) && hasRole(user.role_mask ^ dto.role_mask, Roles.TREASURER)) throw new ForbiddenException('Chỉ Giám đốc được thay đổi quyền Thủ quỹ');
     user.role_mask = dto.role_mask;
     return this.toSafeUser(await this.usersRepository.save(user), isDirector(actor?.role_mask ?? 0));
   }
@@ -212,7 +213,7 @@ export class UsersService {
   }
 
   private validateRoleMask(roleMask: number): void {
-    if (!Number.isInteger(roleMask) || roleMask <= 0 || (roleMask & ~VALID_ROLE_MASK) !== 0) throw new BadRequestException('Role mask is invalid');
+    if (!Number.isInteger(roleMask) || roleMask < 1 || roleMask > MAX_ROLE_MASK) throw new BadRequestException('Role mask is invalid');
   }
 
   private async ensureUniqueUser(email?: string, phone?: string | null, ignoredUserId?: string): Promise<void> {

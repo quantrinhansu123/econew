@@ -1,5 +1,6 @@
 import { Banknote, Check, Edit3, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../../../lib/api';
 import { SearchableSelect } from '../../../../components/ui/SearchableSelect';
 import {
@@ -25,7 +26,7 @@ interface ManifestExpense {
   amount?: string | number | null;
   description?: string | null;
   fund_id?: string | number | null;
-  fund?: CashFundSummary | null;
+  fund?: { id: string | number; code?: string | null; name?: string | null } | null;
   receipt_urls?: string[] | null;
   created_at?: string | null;
 }
@@ -34,14 +35,6 @@ interface VendorSummary {
   id: string | number;
   code?: string | null;
   name?: string | null;
-}
-
-interface CashFundSummary {
-  id: string | number;
-  code?: string | null;
-  name?: string | null;
-  hub_id?: string | number | null;
-  hub?: { code?: string | null; name?: string | null } | null;
 }
 
 interface ListResponse<T> {
@@ -131,6 +124,7 @@ export default function ManifestExpensesSection({
   canCreateVendor?: boolean;
   openFormOnMount?: boolean;
 }) {
+  const navigate = useNavigate();
   const trip = manifestTrip(manifest);
   const rawTripId = trip?.id ?? manifest.trip_id;
   const tripId = rawTripId != null && /^\d+$/.test(String(rawTripId)) ? String(rawTripId) : '';
@@ -138,7 +132,6 @@ export default function ManifestExpensesSection({
   const isClosed = CLOSED_MANIFEST_STATUSES.has(manifestStatus);
   const [expenses, setExpenses] = useState<ManifestExpense[]>([]);
   const [vendors, setVendors] = useState<VendorSummary[]>([]);
-  const [funds, setFunds] = useState<CashFundSummary[]>([]);
   const [categoryValues, setCategoryValues] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(Boolean(tripId));
   const [isSaving, setIsSaving] = useState(false);
@@ -159,14 +152,12 @@ export default function ManifestExpensesSection({
       apiRequest<ManifestExpense[]>(`/trips/${tripId}/expenses`),
       apiRequest<ListResponse<VendorSummary> | VendorSummary[]>('/vendors/active?limit=100'),
       canManage ? loadExpenseCategoryNames() : Promise.resolve([]),
-      canManage ? apiRequest<CashFundSummary[]>('/expenses/cash-funds') : Promise.resolve([]),
     ])
-      .then(([expenseResponse, vendorResponse, categoryResponse, fundResponse]) => {
+      .then(([expenseResponse, vendorResponse, categoryResponse]) => {
         if (!cancelled) {
           setExpenses(Array.isArray(expenseResponse) ? expenseResponse : []);
           setVendors(normalizeList(vendorResponse));
           setCategoryValues(Array.isArray(categoryResponse) ? categoryResponse : []);
-          setFunds(Array.isArray(fundResponse) ? fundResponse : []);
         }
       })
       .catch((requestError) => {
@@ -286,8 +277,8 @@ export default function ManifestExpensesSection({
     try {
       const body = {
         ...(editingId
-          ? { vendor_id: form.vendor_id ? Number(form.vendor_id) : null, fund_id: form.fund_id ? Number(form.fund_id) : null }
-          : { ...(form.vendor_id ? { vendor_id: Number(form.vendor_id) } : {}), ...(form.fund_id ? { fund_id: Number(form.fund_id) } : {}) }),
+          ? { vendor_id: form.vendor_id ? Number(form.vendor_id) : null }
+          : { ...(form.vendor_id ? { vendor_id: Number(form.vendor_id) } : {}) }),
         category: form.category.trim(),
         amount,
         description: form.description.trim() || undefined,
@@ -296,7 +287,10 @@ export default function ManifestExpensesSection({
       if (editingId) {
         await apiRequest(`/expenses/${editingId}`, { method: 'PATCH', body });
       } else {
-        await apiRequest('/expenses', { method: 'POST', body: { ...body, trip_id: Number(tripId) } });
+        const request = await apiRequest<{ request_code: string }>('/expenses', { method: 'POST', body: { ...body, trip_id: Number(tripId) } });
+        closeForm();
+        navigate('/finance/payment-requests?q=' + encodeURIComponent(request.request_code));
+        return;
       }
       await loadExpenses();
       closeForm();
@@ -407,24 +401,12 @@ export default function ManifestExpensesSection({
               />
             </div>
             <label className="text-[12px] font-bold text-slate-600">
-              Sổ quỹ (nếu đã chi)
-              <select
-                value={form.fund_id}
-                onChange={(event) => setForm((previous) => ({ ...previous, fund_id: event.target.value }))}
-                disabled={isSaving}
-                className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-bold text-slate-800 outline-none focus:border-emerald-500"
-              >
-                <option value="">Chưa chi quỹ / ghi công nợ</option>
-                {funds.map((fund) => <option key={String(fund.id)} value={String(fund.id)}>{[fund.code, fund.name, fund.hub?.code].filter(Boolean).join(' · ')}</option>)}
-              </select>
-            </label>
-            <label className="text-[12px] font-bold text-slate-600">
               Số tiền
               <input
                 inputMode="numeric"
                 value={form.amount}
                 onChange={(event) => setForm((previous) => ({ ...previous, amount: formatAmountInput(event.target.value) }))}
-                disabled={isSaving || isUploadingReceipt}
+                disabled={isSaving || isUploadingReceipt || Boolean(editingId && form.fund_id)}
                 placeholder="VD: 500.000"
                 className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-right text-[13px] font-black text-slate-900 outline-none focus:border-emerald-500"
               />
@@ -447,7 +429,7 @@ export default function ManifestExpensesSection({
                 disabled={isSaving || isUploadingReceipt}
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-[12px] font-black text-white hover:bg-emerald-700 disabled:opacity-60"
               >
-                {isSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{editingId ? 'Cập nhật' : 'Lưu'}
+                {isSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{editingId ? 'Cập nhật' : 'Gửi đề nghị chi'}
               </button>
               <button
                 type="button"

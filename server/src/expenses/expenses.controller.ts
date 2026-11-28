@@ -21,7 +21,7 @@ export class ExpensesController {
   @RequireRoles(Roles.WAREHOUSE, Roles.DISPATCHER, Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
   @ApiOperation({ summary: 'Create a trip expense' })
   create(@Body() dto: CreateExpenseDto, @CurrentUser() currentUser: UserEntity) {
-    return this.expensesService.create(dto, currentUser);
+    return this.expensesService.propose(dto, currentUser);
   }
 
   @Get()

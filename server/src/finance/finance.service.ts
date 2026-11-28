@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
 import { PaymentType, RemittanceStatus } from '../common/enums';
-import { Roles, hasRole, isManager } from '../common/roles';
+import { Roles, hasRole, isDirector, isManager } from '../common/roles';
 import { getAssignedHubIds, getDefaultHubId } from '../common/user-hub-scope';
 import { HubEntity } from '../hubs/hub.entity';
 import { TripEntity } from '../trips/trip.entity';
@@ -48,7 +48,7 @@ export class FinanceService {
   ) {}
 
   async findCashFunds(query: QueryCashFundsDto, currentUser: UserEntity): Promise<Record<string, unknown>[]> {
-    this.assertFinanceRole(currentUser);
+    if (!hasRole(currentUser.role_mask, Roles.TREASURER)) this.assertFinanceRole(currentUser);
     if (query.hub_id) {
       await this.assertHubExists(query.hub_id, false);
       this.assertHubAccess(query.hub_id, currentUser);
@@ -60,6 +60,9 @@ export class FinanceService {
       .addOrderBy('fund.code', 'ASC');
     if (!query.include_inactive) qb.andWhere('fund.is_active = true');
     if (query.hub_id) qb.andWhere('(fund.hub_id = :hubId OR fund.hub_id IS NULL)', { hubId: query.hub_id });
+    if (hasRole(currentUser.role_mask, Roles.TREASURER) && !isManager(currentUser.role_mask) && !hasRole(currentUser.role_mask, Roles.ACCOUNTANT)) {
+      qb.andWhere('(fund.hub_id IS NULL OR fund.hub_id = ANY(:assignedHubIds))', { assignedHubIds: getAssignedHubIds(currentUser) });
+    }
 
     const funds = await qb.getMany();
     if (!funds.length) return [];
@@ -537,6 +540,8 @@ export class FinanceService {
   async listPaymentRequests(query: { q?: string; status?: string; hub_id?: string; date_from?: string; date_to?: string }, currentUser: UserEntity): Promise<Record<string, unknown>[]> {
     const params: unknown[] = [];
     const where: string[] = [];
+    const legacyPending = `pr.status IN ('PENDING_ACCOUNTANT', 'PENDING_DIRECTOR') AND pr.cash_journal_entry_id IS NULL`;
+    const statusSql = `CASE WHEN ${legacyPending} THEN 'PENDING_TREASURY' ELSE pr.status END`;
     const addParam = (value: unknown) => {
       params.push(value);
       return `$${params.length}`;
@@ -547,7 +552,7 @@ export class FinanceService {
       where.push(`(pr.request_code ILIKE ${kw} OR pr.beneficiary_name ILIKE ${kw} OR pr.content ILIKE ${kw} OR pr.requester_name ILIKE ${kw} OR pr.department_name ILIKE ${kw} OR COALESCE(pr.cost_category, '') ILIKE ${kw})`);
     }
     if (query.status?.trim()) {
-      where.push(`pr.status = ${addParam(query.status.trim())}`);
+      where.push(`(${statusSql}) = ${addParam(query.status.trim())}`);
     }
     if (query.hub_id?.trim()) {
       where.push(`pr.hub_id = ${addParam(query.hub_id.trim())}::bigint`);
@@ -562,8 +567,8 @@ export class FinanceService {
     const isFinanceOrMgr = [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR].some((role) => hasRole(currentUser.role_mask, role));
     if (!isFinanceOrMgr) {
       const assignedHubIds = getAssignedHubIds(currentUser);
-      if (assignedHubIds.length) {
-        where.push(`(pr.requester_id = ${addParam(currentUser.id)}::bigint OR pr.hub_id = ANY(${addParam(assignedHubIds)}::bigint[]))`);
+      if (assignedHubIds.length && hasRole(currentUser.role_mask, Roles.TREASURER)) {
+        where.push(`(pr.requester_id = ${addParam(currentUser.id)}::bigint OR pr.hub_id = ANY(${addParam(assignedHubIds)}::bigint[]) OR pr.hub_id IS NULL)`);
       } else {
         where.push(`pr.requester_id = ${addParam(currentUser.id)}::bigint`);
       }
@@ -589,12 +594,16 @@ export class FinanceService {
         pr.content,
         pr.note,
         pr.attachment_urls,
-        pr.status,
-        pr.fund_id::text AS fund_id,
+        ${statusSql} AS status,
+        f.id::text AS fund_id,
         f.code AS fund_code,
         f.name AS fund_name,
         pr.cost_category,
         pr.source,
+        pr.source_type,
+        pr.source_ref,
+        (COALESCE(jsonb_typeof(pr.source_data->'allocations') = 'array', false) OR pr.source_type = 'DELIVERY_RUN_EXPENSE') AS amount_locked,
+        pr.source_result_id::text AS source_result_id,
         pr.accountant_approved_by::text AS accountant_approved_by,
         pr.accountant_approved_name,
         pr.accountant_approved_at,
@@ -609,7 +618,7 @@ export class FinanceService {
       FROM payment_requests pr
       LEFT JOIN hubs h ON h.id = pr.hub_id
       LEFT JOIN vendors v ON v.id = pr.vendor_id
-      LEFT JOIN cash_funds f ON f.id = pr.fund_id
+      LEFT JOIN cash_funds f ON f.id = pr.fund_id AND NOT (${legacyPending})
       ${whereSql}
       ORDER BY pr.request_date DESC, pr.id DESC
       LIMIT 300
@@ -621,226 +630,15 @@ export class FinanceService {
     }));
   }
 
-  async createPaymentRequest(dto: any, currentUser: UserEntity): Promise<Record<string, unknown>> {
-    const amount = Math.round(Number(dto.amount || 0));
-    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('Số tiền đề nghị phải lớn hơn 0');
-    if (!dto.beneficiary_name?.trim() || !dto.content?.trim()) {
-      throw new BadRequestException('Vui lòng nhập đối tượng nhận và nội dung đề nghị thanh toán');
-    }
-    const requestDate = dto.request_date?.trim() || new Date().toISOString().slice(0, 10);
-    const ym = requestDate.slice(0, 7).replace('-', '');
-    const countRows = await this.cashFundsRepository.query(
-      `SELECT COUNT(*)::int AS cnt FROM payment_requests WHERE request_code LIKE $1`,
-      [`DNTT-${ym}-%`],
-    ) as Array<{ cnt: number }>;
-    const seq = Number(countRows[0]?.cnt ?? 0) + 1;
-    const requestCode = `DNTT-${ym}-${String(seq).padStart(4, '0')}`;
-    const requesterName = (currentUser as any).full_name?.trim() || (currentUser as any).name?.trim() || currentUser.username || 'Nhân sự';
-    const defaultHubId = dto.hub_id?.trim() || getDefaultHubId(currentUser) || null;
-    const attachments = Array.isArray(dto.attachment_urls) ? JSON.stringify(dto.attachment_urls) : '[]';
-
-    const inserted = await this.cashFundsRepository.query(`
-      INSERT INTO payment_requests (
-        request_code, request_date, department_name, hub_id, requester_id, requester_name,
-        beneficiary_name, vendor_id, amount, content, note, attachment_urls,
-        status, fund_id, cost_category, source
-      ) VALUES (
-        $1, $2::date, $3, $4::bigint, $5::bigint, $6,
-        $7, $8::bigint, $9::numeric, $10, $11, $12::jsonb,
-        'PENDING_ACCOUNTANT', $13::bigint, $14, $15
-      )
-      RETURNING id::text AS id, request_code, request_date, status, amount
-    `, [
-      requestCode,
-      requestDate,
-      dto.department_name?.trim() || null,
-      defaultHubId,
-      currentUser.id,
-      requesterName,
-      dto.beneficiary_name.trim(),
-      dto.vendor_id?.trim() || null,
-      String(amount),
-      dto.content.trim(),
-      dto.note?.trim() || null,
-      attachments,
-      dto.fund_id?.trim() || null,
-      dto.cost_category?.trim() || null,
-      dto.source?.trim() || 'Nội bộ',
-    ]) as Array<Record<string, unknown>>;
-
-    return {
-      ...inserted[0],
-      amount,
-    };
-  }
-
-  async approvePaymentRequest(id: string, dto: any, currentUser: UserEntity): Promise<Record<string, unknown>> {
-    this.assertFinanceRole(currentUser);
-    const existingRows = await this.cashFundsRepository.query(
-      `SELECT * FROM payment_requests WHERE id = $1::bigint`,
-      [id],
-    ) as Array<Record<string, any>>;
-    const request = existingRows[0];
-    if (!request) throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
-    if (request.status === 'APPROVED') throw new ConflictException('Đề nghị thanh toán này đã được duyệt và hạch toán');
-    if (request.status === 'REJECTED') throw new BadRequestException('Đề nghị thanh toán đã bị từ chối');
-
-    const fundId = String(dto.fund_id || request.fund_id || '').trim();
-    const costCategory = String(dto.cost_category || request.cost_category || '').trim();
-    if (!fundId) throw new BadRequestException('Vui lòng chọn sổ quỹ chi tiền');
-    if (!costCategory) throw new BadRequestException('Vui lòng chọn mục hạch toán (loại chi phí)');
-
-    const fund = await this.cashFundsRepository.findOne({ where: { id: fundId, is_active: true } });
-    if (!fund) throw new NotFoundException('Sổ quỹ không tồn tại hoặc đã ngừng sử dụng');
-
-    const resolvedHubId = String(dto.hub_id || request.hub_id || fund.hub_id || getDefaultHubId(currentUser) || '').trim() || null;
-    if (!resolvedHubId) {
-      throw new BadRequestException('Vui lòng chọn bưu cục (HUB) nhận khoản chi');
-    }
-    const resolvedVendorId = String(dto.vendor_id ?? request.vendor_id ?? '').trim() || null;
-    const resolvedSource = String(dto.source || request.source || 'Nội bộ').trim();
-    const resolvedBeneficiary = String(dto.beneficiary_name || request.beneficiary_name || '').trim();
-    const resolvedNote = dto.note !== undefined ? (dto.note?.trim() || null) : request.note;
-    const approverName = (currentUser as any).full_name?.trim() || (currentUser as any).name?.trim() || currentUser.username || 'Người duyệt';
-    const userIsDirector = (Number(currentUser.role_mask || 0) & (Roles.DIRECTOR | Roles.MANAGER)) !== 0;
-    const shouldFinalize = dto.post_to_journal === true || (dto.post_to_journal !== false && (userIsDirector || request.status === 'PENDING_DIRECTOR'));
-
-    if (!shouldFinalize) {
-      const updated = await this.cashFundsRepository.query(`
-        UPDATE payment_requests
-        SET
-          status = 'PENDING_DIRECTOR',
-          fund_id = $2::bigint,
-          cost_category = $3,
-          hub_id = $4::bigint,
-          vendor_id = $5::bigint,
-          source = $6,
-          beneficiary_name = $7,
-          note = $8,
-          accountant_approved_by = $9::bigint,
-          accountant_approved_name = $10,
-          accountant_approved_at = now(),
-          updated_at = now()
-        WHERE id = $1::bigint
-        RETURNING id::text AS id, request_code, status
-      `, [
-        id,
-        fund.id,
-        costCategory,
-        resolvedHubId,
-        resolvedVendorId,
-        resolvedSource,
-        resolvedBeneficiary,
-        resolvedNote,
-        currentUser.id,
-        approverName,
-      ]) as Array<Record<string, unknown>>;
-      return updated[0];
-    }
-
-    const entryDate = new Date().toISOString().slice(0, 10);
-    const journalContent = `[${request.request_code}] ${request.content}`;
-    const attachmentsJson = typeof request.attachment_urls === 'string'
-      ? request.attachment_urls
-      : JSON.stringify(request.attachment_urls || []);
-
-    const journalRows = await this.cashFundsRepository.query(`
-      INSERT INTO cash_journal_entries (
-        entry_date, voucher_type, source, fund_id, vendor_id, hub_id,
-        cost_category, detail, note, content, income_amount, expense_amount,
-        attachment_urls, created_by_id, created_by_name
-      ) VALUES (
-        $1::date, 'Chi', $2, $3::bigint, $4::bigint, $5::bigint,
-        $6, $7, $8, $9, 0, $10::numeric,
-        $11::jsonb, $12::bigint, $13
-      )
-      RETURNING id::text AS id
-    `, [
-      entryDate,
-      resolvedSource,
-      fund.id,
-      resolvedVendorId,
-      resolvedHubId,
-      costCategory,
-      resolvedBeneficiary,
-      resolvedNote,
-      journalContent,
-      String(request.amount),
-      attachmentsJson,
-      currentUser.id,
-      approverName,
-    ]) as Array<{ id: string }>;
-
-    const journalId = journalRows[0]?.id;
-    const updated = await this.cashFundsRepository.query(`
-      UPDATE payment_requests
-      SET
-        status = 'APPROVED',
-        fund_id = $2::bigint,
-        cost_category = $3,
-        hub_id = $4::bigint,
-        vendor_id = $5::bigint,
-        source = $6,
-        beneficiary_name = $7,
-        note = $8,
-        accountant_approved_by = COALESCE(accountant_approved_by, $9::bigint),
-        accountant_approved_name = COALESCE(accountant_approved_name, $10),
-        accountant_approved_at = COALESCE(accountant_approved_at, now()),
-        director_approved_by = $9::bigint,
-        director_approved_name = $10,
-        director_approved_at = now(),
-        cash_journal_entry_id = $11::bigint,
-        updated_at = now()
-      WHERE id = $1::bigint
-      RETURNING id::text AS id, request_code, status, cash_journal_entry_id::text AS cash_journal_entry_id
-    `, [
-      id,
-      fund.id,
-      costCategory,
-      resolvedHubId,
-      resolvedVendorId,
-      resolvedSource,
-      resolvedBeneficiary,
-      resolvedNote,
-      currentUser.id,
-      approverName,
-      journalId,
-    ]) as Array<Record<string, unknown>>;
-
-    return updated[0];
-  }
-
-  async rejectPaymentRequest(id: string, dto: { reason?: string }, currentUser: UserEntity): Promise<Record<string, unknown>> {
-    this.assertFinanceRole(currentUser);
-    const existingRows = await this.cashFundsRepository.query(
-      `SELECT id, status FROM payment_requests WHERE id = $1::bigint`,
-      [id],
-    ) as Array<{ id: string; status: string }>;
-    if (!existingRows.length) throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
-    if (existingRows[0].status === 'APPROVED') throw new ConflictException('Không thể từ chối đề nghị đã duyệt chi');
-    const rejectedBy = (currentUser as any).full_name?.trim() || (currentUser as any).name?.trim() || currentUser.username || 'Người duyệt';
-    const updated = await this.cashFundsRepository.query(`
-      UPDATE payment_requests
-      SET status = 'REJECTED', rejected_by_name = $2, rejected_reason = $3, updated_at = now()
-      WHERE id = $1::bigint
-      RETURNING id::text AS id, request_code, status, rejected_by_name, rejected_reason
-    `, [id, rejectedBy, dto.reason?.trim() || 'Không đạt yêu cầu']) as Array<Record<string, unknown>>;
-    return updated[0];
-  }
-
   async removePaymentRequest(id: string, currentUser: UserEntity): Promise<{ success: boolean }> {
-    const existingRows = await this.cashFundsRepository.query(
-      `SELECT id, status, requester_id FROM payment_requests WHERE id = $1::bigint`,
-      [id],
-    ) as Array<{ id: string; status: string; requester_id: string }>;
-    if (!existingRows.length) throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
-    if (existingRows[0].status === 'APPROVED') throw new ConflictException('Không thể xóa đề nghị đã duyệt vào sổ nhật ký');
-    const isFinanceOrMgr = [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR].some((role) => hasRole(currentUser.role_mask, role));
-    if (!isFinanceOrMgr && String(existingRows[0].requester_id) !== String(currentUser.id)) {
-      throw new ForbiddenException('Không có quyền xóa đề nghị của người khác');
-    }
-    await this.cashFundsRepository.query(`DELETE FROM payment_requests WHERE id = $1::bigint`, [id]);
-    return { success: true };
+    return this.cashFundsRepository.manager.transaction(async (manager) => {
+      const [request] = await manager.query('SELECT status, requester_id FROM payment_requests WHERE id = $1 FOR UPDATE', [id]);
+      if (!request) throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
+      if (request.status === 'APPROVED') throw new ConflictException('Không thể xóa đề nghị đã duyệt chi');
+      if (!isDirector(currentUser.role_mask) && request.requester_id !== currentUser.id) throw new ForbiddenException('Chỉ người lập hoặc giám đốc được xóa đề nghị');
+      await manager.query('DELETE FROM payment_requests WHERE id = $1', [id]);
+      return { success: true };
+    });
   }
 
   private sanitizeCashFund(fund: CashFundEntity): Record<string, unknown> {

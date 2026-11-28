@@ -44,7 +44,7 @@ export class PaymentRequestEntity {
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   attachment_urls: string[];
 
-  @Column({ type: 'varchar', length: 32, default: 'PENDING_ACCOUNTANT' })
+  @Column({ type: 'varchar', length: 32, default: 'PENDING_TREASURY' })
   status: string;
 
   @Column({ type: 'bigint', nullable: true })
@@ -55,6 +55,18 @@ export class PaymentRequestEntity {
 
   @Column({ type: 'varchar', length: 64, default: 'Nội bộ' })
   source: string;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  source_type: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  source_ref: string | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  source_data: Record<string, unknown> | null;
+
+  @Column({ type: 'bigint', nullable: true })
+  source_result_id: string | null;
 
   @Column({ type: 'bigint', nullable: true })
   accountant_approved_by: string | null;

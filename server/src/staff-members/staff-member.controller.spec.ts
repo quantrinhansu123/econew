@@ -9,15 +9,17 @@ const requiredRoles = (method: keyof StaffMemberController) => (
 describe('StaffMemberController role permissions', () => {
   it.each([
     'payroll',
-    'listSalaryAdvances',
-    'getSalaryAdvanceSummary',
-    'createSalaryAdvance',
     'updateSalaryAdvance',
-    'listSalaryAdvanceHistory',
     'upsertPayrollAdjustment',
   ] as Array<keyof StaffMemberController>)('restricts %s to directors', (method) => {
     expect(requiredRoles(method)).toEqual([Roles.DIRECTOR]);
   });
+
+  it.each(['listSalaryAdvances', 'getSalaryAdvanceSummary', 'createSalaryAdvance', 'listSalaryAdvanceHistory'] as const)(
+    'lets accountants use %s for advance proposals', (method) => {
+      expect(requiredRoles(method)).toEqual([Roles.ACCOUNTANT, Roles.DIRECTOR]);
+    },
+  );
 
   it('still lets accountants update non-salary staff information', () => {
     expect(requiredRoles('update')).toEqual([Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR]);

@@ -19,6 +19,6 @@ import { VendorSettlementsController } from './vendor-settlements.controller';
   imports: [TypeOrmModule.forFeature([VendorEntity, VendorDebtEntryEntity, VendorPaymentEntity, VendorPaymentAllocationEntity, VendorSettlementEntity, VendorSettlementItemEntity, TripEntity, ManifestWaybillEntity, ExpenseEntity, WaybillEntity, CashFundEntity])],
   controllers: [VendorsController, VendorSettlementsController],
   providers: [VendorsService, VendorSettlementsService],
-  exports: [VendorsService],
+  exports: [VendorsService, VendorSettlementsService],
 })
 export class VendorsModule {}

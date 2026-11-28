@@ -18,6 +18,7 @@ const initialFormState: LoginFormState = {
 
 const getRoleRedirectPath = (roleMask: number) => {
   if ((roleMask & (32 | 64)) !== 0) return '/warehouse/inventory';
+  if ((roleMask & 128) !== 0) return '/finance/payment-requests';
   if ((roleMask & 16) !== 0) return '/finance/hub-reconciliation';
   if ((roleMask & 8) !== 0) return '/trips';
   if ((roleMask & 4) !== 0) return '/nhiem-vu-giao-hang';

@@ -39,7 +39,7 @@ export class UploadsController {
 
   @Post('expense-receipts')
   @HttpCode(HttpStatus.OK)
-  @RequireRoles(Roles.WAREHOUSE, Roles.DISPATCHER, Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
+  @RequireRoles(Roles.WAREHOUSE, Roles.DISPATCHER, Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR, Roles.TREASURER)
   @ApiOperation({ summary: 'Upload ảnh chứng từ hoặc biên lai khoản chi' })
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(

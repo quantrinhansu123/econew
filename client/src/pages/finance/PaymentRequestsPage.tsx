@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -41,7 +40,7 @@ export interface PaymentRequestItem {
   department_name?: string | null;
   requester_id?: string | null;
   requester_name: string;
-  beneficiary?: string | null;
+  beneficiary_name?: string | null;
   amount: number;
   content: string;
   note?: string | null;
@@ -55,11 +54,14 @@ export interface PaymentRequestItem {
   vendor_id?: string | null;
   vendor_code?: string | null;
   vendor_name?: string | null;
-  attachment_url?: string | null;
-  status: "PENDING" | "ACCOUNTANT_APPROVED" | "APPROVED" | "REJECTED";
-  accountant_approved_by_name?: string | null;
+  attachment_urls?: string[] | null;
+  source_type?: string | null;
+  source_ref?: string | null;
+  amount_locked?: boolean;
+  status: "PENDING_TREASURY" | "PENDING_TREASURY_REVIEW" | "APPROVED" | "REJECTED";
+  accountant_approved_name?: string | null;
   accountant_approved_at?: string | null;
-  director_approved_by_name?: string | null;
+  director_approved_name?: string | null;
   director_approved_at?: string | null;
   rejected_by_name?: string | null;
   rejected_reason?: string | null;
@@ -72,6 +74,7 @@ interface CashFundOption {
   code?: string | null;
   name?: string | null;
   is_active?: boolean;
+  hub_id?: string | null;
   balance_amount?: number | string | null;
 }
 
@@ -110,16 +113,16 @@ const STATUS_META: Record<
   PaymentRequestItem["status"],
   { label: string; badgeClass: string }
 > = {
-  PENDING: {
-    label: "Chờ duyệt",
+  PENDING_TREASURY: {
+    label: "Chờ duyệt chi",
     badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
   },
-  ACCOUNTANT_APPROVED: {
-    label: "KT đã duyệt · Chờ GĐ",
+  PENDING_TREASURY_REVIEW: {
+    label: "Chờ duyệt chi lại",
     badgeClass: "border-blue-200 bg-blue-50 text-blue-800",
   },
   APPROVED: {
-    label: "Đã duyệt · Đã ghi Sổ nhật ký",
+    label: "Đã duyệt chi",
     badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
   },
   REJECTED: {
@@ -128,11 +131,26 @@ const STATUS_META: Record<
   },
 };
 
+function sourceLink(item: PaymentRequestItem) {
+  const id = encodeURIComponent(item.source_ref || "");
+  switch (item.source_type) {
+    case "TRIP_EXPENSE": return `/trips/${id}/expenses`;
+    case "TRIP_VENDOR_PAYMENT": return "/finance/vendor-trip-ledger";
+    case "VENDOR_PAYMENT":
+    case "VENDOR_SETTLEMENT": return "/finance/vendor-debt";
+    case "SALARY_ADVANCE": return "/finance/salary-advances";
+    case "DELIVERY_RUN_EXPENSE": return `/delivery/hcm-runs?run=${id}`;
+    default: return undefined;
+  }
+}
+
 export default function PaymentRequestsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const currentUser = getStoredAuthUser();
   const roleMask = Number(currentUser?.role_mask || 0);
-  const canApprove = (roleMask & (16 | 32 | 64)) !== 0;
+  const canApprove = (roleMask & 128) !== 0;
+  const canEdit = (item: PaymentRequestItem) => String(currentUser?.id) === String(item.requester_id) || (roleMask & 64) !== 0;
 
   const [items, setItems] = useState<PaymentRequestItem[]>([]);
   const [funds, setFunds] = useState<CashFundOption[]>([]);
@@ -149,7 +167,7 @@ export default function PaymentRequestsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [searchQ, setSearchQ] = useState("");
+  const [searchQ, setSearchQ] = useState(() => searchParams.get("q") || "");
 
   const [colFilters, setColFilters] = useState({
     code: "",
@@ -165,6 +183,7 @@ export default function PaymentRequestsPage() {
   });
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [resubmittingItem, setResubmittingItem] = useState<PaymentRequestItem | null>(null);
   const [approvingItem, setApprovingItem] =
     useState<PaymentRequestItem | null>(null);
   const [rejectingItem, setRejectingItem] =
@@ -172,7 +191,7 @@ export default function PaymentRequestsPage() {
 
   const loadLookups = useCallback(async () => {
     const [fundRes, hubRes, vendorRes, categoryRes] = await Promise.allSettled([
-      apiRequest<CashFundOption[]>("/finance/cash-funds"),
+      canApprove ? apiRequest<CashFundOption[]>("/finance/cash-funds") : Promise.resolve([] as CashFundOption[]),
       apiRequest<HubOption[]>("/hubs"),
       apiRequest<VendorOption[]>("/vendors"),
       loadExpenseCategoryNames(),
@@ -193,7 +212,7 @@ export default function PaymentRequestsPage() {
     ) {
       setExpenseCategories(categoryRes.value);
     }
-  }, []);
+  }, [canApprove]);
 
   const loadRequests = useCallback(async () => {
     setLoading(true);
@@ -256,7 +275,7 @@ export default function PaymentRequestsPage() {
           colFilters.department,
         ) &&
         match(`${hubText} ${vendorText}`, colFilters.hubVendor) &&
-        match(item.beneficiary, colFilters.beneficiary) &&
+        match(item.beneficiary_name, colFilters.beneficiary) &&
         match(`${item.content} ${item.note || ""}`, colFilters.content) &&
         match(item.cost_category, colFilters.category) &&
         match(fundText, colFilters.fund) &&
@@ -275,8 +294,8 @@ export default function PaymentRequestsPage() {
         const amt = Number(item.amount || 0);
         acc.total += amt;
         if (
-          item.status === "PENDING" ||
-          item.status === "ACCOUNTANT_APPROVED"
+          item.status === "PENDING_TREASURY" ||
+          item.status === "PENDING_TREASURY_REVIEW"
         ) {
           acc.pending += amt;
           acc.pendingCount += 1;
@@ -334,7 +353,7 @@ export default function PaymentRequestsPage() {
       "Ngày đề nghị": formatDate(item.request_date),
       "Bộ phận": item.department_name || "",
       "Người lập": item.requester_name,
-      "Đối tượng nhận": item.beneficiary || "",
+      "Đối tượng nhận": item.beneficiary_name || "",
       "Bưu cục (HUB)":
         [item.hub_code, item.hub_name].filter(Boolean).join(" - ") || "",
       "Nhà cung cấp":
@@ -346,8 +365,7 @@ export default function PaymentRequestsPage() {
       "Sổ quỹ chi":
         [item.fund_code, item.fund_name].filter(Boolean).join(" - ") || "",
       "Trạng thái": STATUS_META[item.status]?.label || item.status,
-      "Kế toán duyệt": item.accountant_approved_by_name || "",
-      "Giám đốc duyệt": item.director_approved_by_name || "",
+      "Người duyệt chi": item.director_approved_name || "",
       "Mã bút toán Sổ nhật ký": item.cash_journal_entry_id || "",
     }));
     const sheet = XLSX.utils.json_to_sheet(rows);
@@ -366,17 +384,11 @@ export default function PaymentRequestsPage() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-black text-foreground">
-              Đề nghị thanh toán & Duyệt chi hạch toán
+              Đề nghị thanh toán
             </h1>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
-              Tự động chuyển sang Sổ nhật ký chung khi duyệt
-            </span>
           </div>
           <p className="mt-0.5 text-xs font-medium text-muted-foreground">
-            Các bộ phận lập đề nghị thanh toán → Kế toán & Giám đốc chọn{" "}
-            <strong>Mục hạch toán</strong> + <strong>Sổ quỹ chi</strong> để
-            duyệt → Tự động nhảy sang phần <strong>Chi</strong> của Sổ nhật ký
-            thu chi.
+            Người lập chọn mục hạch toán. Thủ quỹ chọn quỹ và duyệt chi.
           </p>
         </div>
 
@@ -481,9 +493,9 @@ export default function PaymentRequestsPage() {
           className="h-9 rounded-lg border border-border px-2.5 text-xs font-bold outline-none focus:border-primary"
         >
           <option value="">Tất cả trạng thái</option>
-          <option value="PENDING">Chờ duyệt</option>
-          <option value="ACCOUNTANT_APPROVED">KT đã duyệt (Chờ GĐ)</option>
-          <option value="APPROVED">Đã duyệt & Đã ghi Sổ nhật ký</option>
+          <option value="PENDING_TREASURY">Chờ duyệt chi</option>
+          <option value="PENDING_TREASURY_REVIEW">Chờ duyệt chi lại</option>
+          <option value="APPROVED">Đã duyệt chi</option>
           <option value="REJECTED">Đã từ chối</option>
         </select>
       </div>
@@ -654,7 +666,7 @@ export default function PaymentRequestsPage() {
                 </tr>
               ) : (
                 filteredItems.map((item) => {
-                  const meta = STATUS_META[item.status] || STATUS_META.PENDING;
+                  const meta = STATUS_META[item.status] || STATUS_META.PENDING_TREASURY;
                   const isFinal =
                     item.status === "APPROVED" || item.status === "REJECTED";
                   return (
@@ -692,12 +704,13 @@ export default function PaymentRequestsPage() {
                         )}
                       </td>
                       <td className="px-3 py-2.5 font-semibold text-slate-900">
-                        {item.beneficiary || "—"}
+                        {item.beneficiary_name || "—"}
                       </td>
                       <td className="max-w-[260px] px-3 py-2.5">
                         <p className="font-semibold text-slate-900">
                           {item.content}
                         </p>
+                        {sourceLink(item) && <Link to={sourceLink(item)!} className="text-[11px] font-bold text-primary underline">Mở chứng từ nguồn</Link>}
                         {item.note && (
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             {item.note}
@@ -705,13 +718,8 @@ export default function PaymentRequestsPage() {
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        {item.attachment_url ? (
-                          <ReceiptImageLinks
-                            images={item.attachment_url
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean)}
-                          />
+                        {item.attachment_urls?.length ? (
+                          <ReceiptImageLinks images={item.attachment_urls} />
                         ) : (
                           "—"
                         )}
@@ -748,14 +756,14 @@ export default function PaymentRequestsPage() {
                           )}
                           {meta.label}
                         </span>
-                        {item.accountant_approved_by_name && (
+                        {item.accountant_approved_name && (
                           <p className="mt-1 text-[10px] text-slate-500">
-                            KT: {item.accountant_approved_by_name}
+                            KT: {item.accountant_approved_name}
                           </p>
                         )}
-                        {item.director_approved_by_name && (
+                        {item.director_approved_name && (
                           <p className="text-[10px] text-emerald-700">
-                            Duyệt chi: {item.director_approved_by_name}
+                            Duyệt chi: {item.director_approved_name}
                           </p>
                         )}
                         {item.rejected_reason && (
@@ -772,10 +780,10 @@ export default function PaymentRequestsPage() {
                                 type="button"
                                 onClick={() => setApprovingItem(item)}
                                 className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-700"
-                                title="Duyệt và chọn mục hạch toán để chuyển sang Sổ nhật ký chung"
+                                title="Chọn quỹ và duyệt chi"
                               >
                                 <ClipboardCheck size={13} />
-                                Duyệt & Hạch toán
+                                Duyệt chi
                               </button>
                               <button
                                 type="button"
@@ -787,7 +795,10 @@ export default function PaymentRequestsPage() {
                               </button>
                             </>
                           )}
-                          {item.status !== "APPROVED" && (
+                          {item.status === "REJECTED" && canEdit(item) && (
+                            <button type="button" onClick={() => setResubmittingItem(item)} className="h-8 rounded-lg border border-blue-200 px-2 text-[11px] font-bold text-blue-700">Sửa và gửi lại</button>
+                          )}
+                          {item.status !== "APPROVED" && canEdit(item) && (
                             <button
                               type="button"
                               onClick={() => void handleDelete(item)}
@@ -818,7 +829,7 @@ export default function PaymentRequestsPage() {
           onCreated={async (code) => {
             setCreateOpen(false);
             setSuccessMsg(
-              `Đã lập đề nghị thanh toán ${code}. Chờ Kế toán / Giám đốc duyệt.`,
+              `Đã gửi đề nghị ${code}. Chờ Thủ quỹ duyệt chi.`,
             );
             await loadRequests();
           }}
@@ -830,14 +841,24 @@ export default function PaymentRequestsPage() {
         <ApprovePaymentRequestModal
           item={approvingItem}
           funds={funds}
-          hubs={hubs}
-          vendors={vendors}
           expenseCategories={expenseCategories}
           onClose={() => setApprovingItem(null)}
           onApproved={async (msg) => {
             setApprovingItem(null);
             setSuccessMsg(msg);
             await Promise.all([loadRequests(), loadLookups()]);
+          }}
+        />
+      )}
+
+      {resubmittingItem && (
+        <ApprovePaymentRequestModal
+          item={resubmittingItem} resubmit funds={[]} expenseCategories={expenseCategories}
+          onClose={() => setResubmittingItem(null)}
+          onApproved={async (message) => {
+            setResubmittingItem(null);
+            setSuccessMsg(message);
+            await loadRequests();
           }}
         />
       )}
@@ -890,6 +911,10 @@ function CreatePaymentRequestModal({
       setError("Số tiền đề nghị thanh toán phải lớn hơn 0.");
       return;
     }
+    if (!beneficiary.trim() || !costCategory.trim()) {
+      setError("Vui lòng nhập người nhận và chọn mục hạch toán.");
+      return;
+    }
     if (!content.trim()) {
       setError("Vui lòng nhập nội dung đề nghị thanh toán.");
       return;
@@ -904,14 +929,14 @@ function CreatePaymentRequestModal({
           body: {
             request_date: requestDate,
             department_name: departmentName.trim() || null,
-            beneficiary: beneficiary.trim() || null,
+            beneficiary_name: beneficiary.trim(),
             hub_id: hubId || null,
             vendor_id: vendorId || null,
             cost_category: costCategory.trim() || null,
             amount,
             content: content.trim(),
             note: note.trim() || null,
-            attachment_url: attachmentUrl || null,
+            attachment_urls: attachmentUrl ? [attachmentUrl] : [],
           },
         },
       );
@@ -1042,13 +1067,13 @@ function CreatePaymentRequestModal({
 
           <div>
             <label className="mb-1 block text-xs font-bold text-slate-700">
-              Mục hạch toán đề xuất (Kế toán có thể chọn/đổi lại khi duyệt)
+              Mục hạch toán
             </label>
             <SearchableSelect
               value={costCategory}
               onValueChange={setCostCategory}
               options={[
-                { value: "", label: "— Để Kế toán chọn khi duyệt —" },
+                { value: "", label: "Chọn mục hạch toán" },
                 ...expenseCategories.map((c) => ({ value: c, label: c })),
               ]}
               placeholder="Chọn loại chi phí đề xuất..."
@@ -1124,238 +1149,91 @@ function CreatePaymentRequestModal({
   );
 }
 
-function ApprovePaymentRequestModal({
-  item,
-  funds,
-  hubs,
-  vendors,
-  expenseCategories,
-  onClose,
-  onApproved,
-}: {
+function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, onApproved, resubmit = false }: {
   item: PaymentRequestItem;
   funds: CashFundOption[];
-  hubs: HubOption[];
-  vendors: VendorOption[];
   expenseCategories: string[];
   onClose: () => void;
-  onApproved: (msg: string) => Promise<void>;
+  onApproved: (message: string) => Promise<void>;
+  resubmit?: boolean;
 }) {
-  const [fundId, setFundId] = useState(item.fund_id ? String(item.fund_id) : "");
-  const [costCategory, setCostCategory] = useState(
-    item.cost_category || expenseCategories[0] || "",
-  );
-  const [hubId, setHubId] = useState(item.hub_id ? String(item.hub_id) : "");
-  const [vendorId, setVendorId] = useState(
-    item.vendor_id ? String(item.vendor_id) : "",
-  );
+  const [fundId, setFundId] = useState("");
+  const [category, setCategory] = useState(item.cost_category || "");
+  const [amount, setAmount] = useState(formatAmountInput(String(item.amount)));
   const [note, setNote] = useState(item.note || "");
+  const [attachments, setAttachments] = useState(item.attachment_urls || []);
+  const [beneficiary, setBeneficiary] = useState(item.beneficiary_name || "");
+  const [content, setContent] = useState(item.content);
+  const [proof, setProof] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const eligibleFunds = funds.filter((fund) => !fund.hub_id || !item.hub_id || String(fund.hub_id) === item.hub_id);
+  const categories = [...new Set([category, ...expenseCategories].filter(Boolean))];
 
-  const submitApprove = async (finalize: boolean) => {
-    if (finalize && !fundId) {
-      setError("Vui lòng chọn Sổ quỹ chi tiền để ghi vào Sổ nhật ký chung.");
-      return;
-    }
-    if (finalize && !costCategory.trim()) {
-      setError("Vui lòng chọn Mục hạch toán (Loại chi phí) tương ứng.");
-      return;
-    }
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     setSaving(true);
     setError("");
     try {
-      await apiRequest(`/finance/payment-requests/${item.id}/approve`, {
-        method: "PATCH",
-        body: {
-          fund_id: fundId || null,
-          cost_category: costCategory.trim() || null,
-          hub_id: hubId || null,
-          vendor_id: vendorId || null,
-          note: note.trim() || null,
-          finalize,
-        },
-      });
-      await onApproved(
-        finalize
-          ? `Đã duyệt đề nghị ${item.request_code} và tự động tạo phiếu CHI trong Sổ nhật ký thu chi!`
-          : `Kế toán đã xác nhận đề nghị ${item.request_code} (Chờ Giám đốc duyệt chi).`,
-      );
+      const body = resubmit
+        ? { cost_category: category, note, amount: item.amount_locked ? undefined : parseAmountInput(amount),
+          attachment_urls: attachments, beneficiary_name: item.source_type ? undefined : beneficiary.trim(), content: item.source_type ? undefined : content.trim() }
+        : { cost_category: category, fund_id: fundId, proof_image_url: proof[0] };
+      await apiRequest(`/finance/payment-requests/${item.id}/${resubmit ? "resubmit" : "approve"}`, { method: "PATCH", body });
+      await onApproved(resubmit ? `Đã gửi lại đề nghị ${item.request_code}.` : `Đã duyệt chi phiếu ${item.request_code}.`);
     } catch (failure) {
-      setError(
-        failure instanceof ApiError
-          ? failure.message
-          : "Không duyệt được đề nghị thanh toán.",
-      );
+      setError(failure instanceof Error ? failure.message : "Không lưu được đề nghị.");
     } finally {
       setSaving(false);
     }
   };
 
+  const inputClass = "mt-1 h-9 w-full rounded-lg border border-border px-3 text-sm";
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
-      <div
-        className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm"
-        onClick={() => !saving && onClose()}
-      />
-      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-border bg-emerald-50/70 px-5 py-3.5">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-              Kế toán & Giám đốc duyệt chi
-            </p>
-            <h2 className="text-base font-black text-slate-900">
-              Duyệt {item.request_code} → Chuyển tiếp sang Chi Sổ nhật ký chung
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-white"
-          >
-            <X size={18} />
+    <div className="fixed inset-0 z-[9999] grid place-items-center bg-slate-950/45 p-4">
+      <form onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="treasury-action-title" className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-auto rounded-2xl bg-white p-5 shadow-2xl">
+        <h2 id="treasury-action-title" className="font-black">{resubmit ? "Sửa và gửi lại" : "Duyệt chi"} · {item.request_code}</h2>
+        <p className="text-sm text-slate-700">{item.content} · {formatMoney(item.amount)}</p>
+        {resubmit && item.rejected_reason && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-800">{item.rejected_reason}</p>}
+        <label className="block text-xs font-bold">Mục hạch toán
+          <select required value={category} disabled={Boolean(item.cost_category) && (!resubmit || item.source_type === 'SALARY_ADVANCE')} onChange={(event) => setCategory(event.target.value)} className={inputClass}>
+            <option value="">Chọn mục hạch toán</option>
+            {categories.map((option) => <option key={option}>{option}</option>)}
+          </select>
+        </label>
+        {resubmit ? <>
+          {!item.source_type && <>
+            <label className="block text-xs font-bold">Người nhận<input required maxLength={255} value={beneficiary} onChange={(event) => setBeneficiary(event.target.value)} className={inputClass} /></label>
+            <label className="block text-xs font-bold">Nội dung<input required maxLength={1000} value={content} onChange={(event) => setContent(event.target.value)} className={inputClass} /></label>
+          </>}
+          <label className="block text-xs font-bold">Số tiền (đ)
+            <input required inputMode="numeric" disabled={item.amount_locked} value={amount} onChange={(event) => setAmount(formatAmountInput(event.target.value))} className={inputClass} />
+          </label>
+          <label className="block text-xs font-bold">Ghi chú
+            <textarea maxLength={1000} value={note} onChange={(event) => setNote(event.target.value)} className="mt-1 w-full rounded-lg border border-border p-2 text-sm" />
+          </label>
+          <ReceiptImagePicker images={attachments} onChange={setAttachments} onUploadingChange={setUploading} disabled={saving} />
+        </> : <label className="block text-xs font-bold">Quỹ chi
+          <select required value={fundId} onChange={(event) => setFundId(event.target.value)} className={inputClass}>
+            <option value="">Chọn quỹ chi</option>
+            {eligibleFunds.map((fund) => <option key={fund.id} value={fund.id}>{fundLabel(fund)}</option>)}
+          </select>
+        </label>}
+        {!resubmit && item.source_type === 'TRIP_VENDOR_PAYMENT' && <div>
+          <p className="mb-1 text-xs font-bold">Ảnh chứng từ thanh toán</p>
+          {!!item.attachment_urls?.length && <ReceiptImageLinks images={item.attachment_urls} />}
+          <ReceiptImagePicker images={proof} onChange={(urls) => setProof(urls.slice(-1))} onUploadingChange={setUploading} disabled={saving} />
+        </div>}
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={saving} className="rounded-lg border px-3 py-2 text-sm font-bold">Đóng</button>
+          <button type="submit" disabled={saving || uploading} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-60">
+            {saving ? "Đang lưu…" : resubmit ? "Gửi duyệt lại" : "Xác nhận chi"}
           </button>
         </div>
-
-        <div className="space-y-3 p-5">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-600">
-                Bộ phận: {item.department_name || "—"} · Người lập:{" "}
-                {item.requester_name}
-              </span>
-              <span className="text-base font-black text-rose-700 tabular-nums">
-                {formatMoney(item.amount)}
-              </span>
-            </div>
-            <p className="mt-1 font-bold text-slate-900">
-              Nội dung: {item.content}
-            </p>
-            {item.beneficiary && (
-              <p className="mt-0.5 text-slate-600">
-                Người thụ hưởng: <strong>{item.beneficiary}</strong>
-              </p>
-            )}
-          </div>
-
-          <label className="block text-xs font-bold text-slate-800">
-            1. Chọn Sổ quỹ xuất chi * (Để trừ đúng số dư thực tế của quỹ)
-            <select
-              value={fundId}
-              onChange={(e) => setFundId(e.target.value)}
-              className="mt-1 h-10 w-full rounded-lg border border-border bg-white px-3 text-xs font-bold text-primary"
-            >
-              <option value="">— Chọn sổ quỹ chi tiền —</option>
-              {funds.map((f) => (
-                <option key={f.id} value={String(f.id)}>
-                  {fundLabel(f)} (Dư thực tế:{" "}
-                  {formatMoney(Number(f.balance_amount || 0))})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div>
-            <label className="mb-1 block text-xs font-bold text-slate-800">
-              2. Chọn Mục hạch toán tương ứng (Loại chi phí trên Sổ nhật ký
-              chung) *
-            </label>
-            <SearchableSelect
-              value={costCategory}
-              onValueChange={setCostCategory}
-              options={expenseCategories.map((c) => ({ value: c, label: c }))}
-              placeholder="Chọn mục hạch toán chi phí..."
-            />
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-bold text-slate-700">
-              Bưu cục hạch toán (HUB)
-              <select
-                value={hubId}
-                onChange={(e) => setHubId(e.target.value)}
-                className="mt-1 h-9 w-full rounded-lg border border-border px-2.5 text-xs font-semibold"
-              >
-                <option value="">— Chọn HUB —</option>
-                {hubs.map((h) => (
-                  <option key={h.id} value={String(h.id)}>
-                    {hubLabel(h)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Nhà cung cấp (NCC)
-              <select
-                value={vendorId}
-                onChange={(e) => setVendorId(e.target.value)}
-                className="mt-1 h-9 w-full rounded-lg border border-border px-2.5 text-xs font-semibold"
-              >
-                <option value="">— Không chọn / Nội bộ —</option>
-                {vendors.map((v) => (
-                  <option key={v.id} value={String(v.id)}>
-                    {vendorLabel(v)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <label className="block text-xs font-bold text-slate-700">
-            Ghi chú hạch toán
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Ghi chú kèm theo phiếu chi..."
-              className="mt-1 h-9 w-full rounded-lg border border-border px-3 text-xs font-medium"
-            />
-          </label>
-
-          {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
-              {error}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-slate-50 px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            className="h-9 rounded-lg border border-border bg-white px-4 text-xs font-bold text-slate-700"
-          >
-            Đóng
-          </button>
-          <div className="flex flex-wrap items-center gap-2">
-            {item.status === "PENDING" && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void submitApprove(false)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 text-xs font-bold text-primary hover:bg-blue-100 disabled:opacity-60"
-              >
-                Kế toán xác nhận (Chờ GĐ)
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void submitApprove(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
-            >
-              {saving ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <ArrowRight size={14} />
-              )}
-              Duyệt & Ghi vào Chi Sổ nhật ký chung
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>,
-    document.body,
+      </form>
+    </div>, document.body,
   );
 }
 
@@ -1373,12 +1251,13 @@ function RejectPaymentRequestModal({
   const [error, setError] = useState("");
 
   const submit = async () => {
+    if (!reason.trim()) { setError("Vui lòng nhập lý do từ chối."); return; }
     setSaving(true);
     setError("");
     try {
       await apiRequest(`/finance/payment-requests/${item.id}/reject`, {
         method: "PATCH",
-        body: { rejected_reason: reason.trim() || "Không duyệt" },
+        body: { reason: reason.trim() },
       });
       await onRejected();
     } catch (failure) {

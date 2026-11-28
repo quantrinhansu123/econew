@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ApiError, apiRequest } from '../lib/api';
+import { defaultExpenseCategoryNames, loadExpenseCategoryNames } from '../lib/expenseCategories';
+import { formatAmountInput, parseAmountInput } from '../lib/formatMoney';
 
 type VendorTripPaymentStatus = 'UNPAID' | 'PARTIAL' | 'PAID';
 
@@ -104,6 +107,11 @@ export default function FinanceVendorTripLedgerPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [proposalCode, setProposalCode] = useState('');
+  const [categories, setCategories] = useState(defaultExpenseCategoryNames);
+  const [category, setCategory] = useState(defaultExpenseCategoryNames[0]);
+  const [paymentNote, setPaymentNote] = useState('');
+  useEffect(() => { void loadExpenseCategoryNames().then(setCategories).catch(() => undefined); }, []);
 
   const periodQuery = useMemo(() => {
     const { from, to } = monthBounds(month);
@@ -157,19 +165,23 @@ export default function FinanceVendorTripLedgerPage() {
     setIsSubmitting(true);
     setError('');
     try {
-      await apiRequest('/vendors/trip-payables/payment-status', {
+      const result = await apiRequest<{ request_code: string }>('/vendors/trip-payables/payment-status', {
         method: 'PATCH',
         body: {
           trip_ids: selectedIds.map(Number),
           payment_status: bulkStatus,
-          paid_amount: bulkPaidAmount.trim() ? Number(bulkPaidAmount) : undefined,
+          payment_amount: bulkStatus === 'PARTIAL' ? parseAmountInput(bulkPaidAmount) : undefined,
+          cost_category: category,
+          payment_note: paymentNote.trim() || undefined,
         },
       });
       setStatusDialogOpen(false);
       setBulkPaidAmount('');
+      setPaymentNote('');
+      setProposalCode(result.request_code);
       await loadLedger();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Không cập nhật được trạng thái thanh toán.');
+      setError(err instanceof ApiError ? err.message : 'Không gửi được đề nghị thanh toán.');
     } finally {
       setIsSubmitting(false);
     }
@@ -193,7 +205,7 @@ export default function FinanceVendorTripLedgerPage() {
             onClick={() => setStatusDialogOpen(true)}
             className="h-10 rounded-lg bg-primary px-4 text-[13px] font-bold text-white hover:bg-primary/90"
           >
-            Cập nhật TT ({selectedIds.length})
+            Đề nghị chi ({selectedIds.length})
           </button>
         )}
       </div>
@@ -324,38 +336,42 @@ export default function FinanceVendorTripLedgerPage() {
         </div>
       </div>
 
+      {proposalCode && <p role="status" className="rounded-lg bg-emerald-50 p-2 text-sm text-emerald-800">Đã gửi đề nghị <Link className="font-bold underline" to={`/finance/payment-requests?q=${encodeURIComponent(proposalCode)}`}>{proposalCode}</Link></p>}
       {statusDialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-2xl border border-border bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <h3 className="text-[15px] font-extrabold">Cập nhật trạng thái TT ({selectedIds.length} chuyến)</h3>
+              <h3 className="text-[15px] font-extrabold">Đề nghị chi ({selectedIds.length} chuyến)</h3>
               <button type="button" onClick={() => setStatusDialogOpen(false)} className="rounded-lg p-2 hover:bg-muted">
                 <X size={18} />
               </button>
             </div>
             <div className="space-y-3 p-4">
               <div>
-                <label className="text-[11px] font-bold uppercase text-muted-foreground">Trạng thái thanh toán</label>
+                <label className="text-[11px] font-bold uppercase text-muted-foreground">Mức đề nghị chi</label>
                 <select value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value as VendorTripPaymentStatus)} className="mt-1 h-10 w-full rounded-lg border border-border px-3 text-[13px] font-bold">
-                  <option value="UNPAID">Chưa TT</option>
-                  <option value="PARTIAL">TT một phần</option>
-                  <option value="PAID">Đã TT</option>
+                  <option value="PARTIAL">Đề nghị chi một phần</option>
+                  <option value="PAID">Đề nghị chi hết</option>
                 </select>
               </div>
               {bulkStatus === 'PARTIAL' && (
                 <div>
-                  <label className="text-[11px] font-bold uppercase text-muted-foreground">Số tiền đã chi (VNĐ)</label>
-                  <input type="number" min={0} value={bulkPaidAmount} onChange={(e) => setBulkPaidAmount(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-border px-3 text-[13px] font-bold" />
+                  <label className="text-[11px] font-bold uppercase text-muted-foreground">Số tiền đề nghị (VNĐ)</label>
+                  <input inputMode="numeric" value={bulkPaidAmount} onChange={(e) => setBulkPaidAmount(formatAmountInput(e.target.value))} className="mt-1 h-10 w-full rounded-lg border border-border px-3 text-[13px] font-bold" />
                 </div>
               )}
+              <label className="block text-xs font-bold">Mục hạch toán<select value={category} onChange={(event) => setCategory(event.target.value)} className="mt-1 h-10 w-full rounded-lg border px-2 text-sm">
+                {[...new Set([category, ...categories])].map((name) => <option key={name}>{name}</option>)}
+              </select></label>
+              <label className="block text-xs font-bold">Ghi chú<input value={paymentNote} onChange={(event) => setPaymentNote(event.target.value)} maxLength={500} className="mt-1 h-10 w-full rounded-lg border px-2 text-sm" /></label>
             </div>
             <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
               <button type="button" onClick={() => setStatusDialogOpen(false)} className="h-10 rounded-lg border border-border px-4 text-[13px] font-bold">
                 Hủy
               </button>
-              <button type="button" disabled={isSubmitting} onClick={() => void submitBulkStatus()} className="h-10 rounded-lg bg-primary px-4 text-[13px] font-bold text-white disabled:opacity-40 flex items-center gap-2">
+              <button type="button" disabled={isSubmitting || (bulkStatus === 'PARTIAL' && !parseAmountInput(bulkPaidAmount))} onClick={() => void submitBulkStatus()} className="h-10 rounded-lg bg-primary px-4 text-[13px] font-bold text-white disabled:opacity-40 flex items-center gap-2">
                 {isSubmitting && <Loader2 size={16} className="animate-spin" />}
-                Lưu
+                Gửi đề nghị
               </button>
             </div>
           </div>

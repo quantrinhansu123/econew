@@ -11,7 +11,7 @@ import { QueryStaffMemberDto } from './dto/query-staff-member.dto';
 import { UpdateStaffMemberDto } from './dto/update-staff-member.dto';
 import { CreateStaffDepartmentDto, UpdateStaffDepartmentDto } from './dto/staff-department.dto';
 import { UpsertStaffAttendanceDto } from './dto/upsert-staff-attendance.dto';
-import { CreateSalaryAdvanceDto } from './dto/create-salary-advance.dto';
+import { ProposeSalaryAdvanceDto } from './dto/create-salary-advance.dto';
 import { UpdateSalaryAdvanceDto } from './dto/update-salary-advance.dto';
 import { UpsertPayrollAdjustmentDto } from './dto/upsert-payroll-adjustment.dto';
 import { StaffMemberService } from './staff-member.service';
@@ -78,11 +78,11 @@ export class StaffMemberController {
   }
 
   @Get('salary-advances/list')
-  @RequireRoles(Roles.DIRECTOR)
+  @RequireRoles(Roles.ACCOUNTANT, Roles.DIRECTOR)
   listSalaryAdvances(@Query('month') month?: string) { return this.staffMemberService.listSalaryAdvances(month); }
 
   @Get('salary-advances/summary')
-  @RequireRoles(Roles.DIRECTOR)
+  @RequireRoles(Roles.ACCOUNTANT, Roles.DIRECTOR)
   getSalaryAdvanceSummary(
     @Query('staff_member_id') staffMemberId: string,
     @Query('month') month: string,
@@ -91,9 +91,9 @@ export class StaffMemberController {
   }
 
   @Post('salary-advances')
-  @RequireRoles(Roles.DIRECTOR)
-  createSalaryAdvance(@Body() dto: CreateSalaryAdvanceDto, @CurrentUser() currentUser: UserEntity) {
-    return this.staffMemberService.createSalaryAdvance(dto, currentUser);
+  @RequireRoles(Roles.ACCOUNTANT, Roles.DIRECTOR)
+  createSalaryAdvance(@Body() dto: ProposeSalaryAdvanceDto, @CurrentUser() currentUser: UserEntity) {
+    return this.staffMemberService.proposeSalaryAdvance(dto, currentUser);
   }
 
   @Patch('salary-advances/:id')
@@ -107,7 +107,7 @@ export class StaffMemberController {
   }
 
   @Get('salary-advances/:id/history')
-  @RequireRoles(Roles.DIRECTOR)
+  @RequireRoles(Roles.ACCOUNTANT, Roles.DIRECTOR)
   listSalaryAdvanceHistory(@Param('id') id: string) {
     return this.staffMemberService.listSalaryAdvanceHistory(id);
   }

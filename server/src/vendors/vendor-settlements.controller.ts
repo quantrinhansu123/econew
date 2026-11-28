@@ -5,7 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/roles';
 import { UserEntity } from '../users/user.entity';
-import { CreateVendorPaymentDto } from './dto/create-vendor-payment.dto';
+import { ProposeVendorPaymentDto } from './dto/create-vendor-payment.dto';
 import { AllocateVendorSettlementPaymentDto, CreateVendorSettlementDto } from './dto/create-vendor-settlement.dto';
 import { VendorSettlementsService } from './vendor-settlements.service';
 
@@ -36,8 +36,8 @@ export class VendorSettlementsController {
   }
 
   @Post(':periodId/payments')
-  pay(@Param('vendorId') vendorId: string, @Param('periodId') periodId: string, @Body() dto: CreateVendorPaymentDto, @CurrentUser() user: UserEntity) {
-    return this.settlements.pay(vendorId, periodId, dto, user);
+  pay(@Param('vendorId') vendorId: string, @Param('periodId') periodId: string, @Body() dto: ProposeVendorPaymentDto, @CurrentUser() user: UserEntity) {
+    return this.settlements.proposePayment(vendorId, periodId, dto, user);
   }
 
   @Post(':periodId/payments/:paymentId/allocate')

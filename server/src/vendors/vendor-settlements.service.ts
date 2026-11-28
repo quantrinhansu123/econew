@@ -147,10 +147,19 @@ export class VendorSettlementsService {
     }).filter((payment) => payment.available_amount > 0) };
   }
 
-  async pay(vendorId: string, periodId: string, dto: CreateVendorPaymentDto, user: UserEntity) {
+  async proposePayment(vendorId: string, periodId: string, dto: Omit<CreateVendorPaymentDto, 'fund_id'>, user: UserEntity) {
     this.assertFinance(user);
     if (dto.trip_ids?.length || dto.allocations?.length) throw new BadRequestException('Kỳ chốt đã xác định danh sách chuyến.');
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
+      allocateSettlementPayment(dto.amount, await this.lockPeriodTrips(manager, vendorId, periodId));
+    });
+    return this.vendors.proposeVendorPayment(vendorId, dto, user, periodId);
+  }
+
+  async pay(vendorId: string, periodId: string, dto: CreateVendorPaymentDto, user: UserEntity, transaction?: EntityManager) {
+    if (!transaction || !(user.role_mask & Roles.TREASURER)) this.assertFinance(user);
+    if (dto.trip_ids?.length || dto.allocations?.length) throw new BadRequestException('Kỳ chốt đã xác định danh sách chuyến.');
+    const persist = async (manager: EntityManager) => {
       const trips = await this.lockPeriodTrips(manager, vendorId, periodId);
       const plan = allocateSettlementPayment(dto.amount, trips);
       const fund = await manager.getRepository(CashFundEntity).findOne({ where: { id: dto.fund_id, is_active: true } });
@@ -168,7 +177,8 @@ export class VendorSettlementsService {
       await this.applyAllocation(manager, periodId, payment, trips, plan);
       await this.vendors.refreshPayableBalance(vendorId, manager);
       return { id: payment.id };
-    });
+    };
+    return transaction ? persist(transaction) : this.dataSource.transaction(persist);
   }
 
   async attach(vendorId: string, periodId: string, paymentId: string, amount: number | undefined, user: UserEntity) {
