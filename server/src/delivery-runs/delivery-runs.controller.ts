@@ -19,8 +19,8 @@ export class DeliveryRunsController {
 
   @Get('ready')
   @RequireRoles(...loading)
-  ready(@CurrentUser() user: UserEntity, @Query('q') q?: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1) {
-    return this.runs.ready(user, q, page);
+  ready(@CurrentUser() user: UserEntity, @Query('q') q?: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('status') status?: string) {
+    return this.runs.ready(user, q, page, status);
   }
 
   @Get()

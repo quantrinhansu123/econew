@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -32,6 +32,7 @@ import {
 } from "../../components/finance/ReceiptImagePicker";
 import DraggableScrollTableContainer from "../../components/ui/DraggableScrollTableContainer";
 import { SearchableSelect } from "../../components/ui/SearchableSelect";
+import PaymentRequestSourceDialog from "./PaymentRequestSourceDialog";
 
 export interface PaymentRequestItem {
   id: string;
@@ -57,6 +58,7 @@ export interface PaymentRequestItem {
   attachment_urls?: string[] | null;
   source_type?: string | null;
   source_ref?: string | null;
+  can_approve?: boolean;
   amount_locked?: boolean;
   status: "PENDING_TREASURY" | "PENDING_TREASURY_REVIEW" | "APPROVED" | "REJECTED";
   accountant_approved_name?: string | null;
@@ -131,29 +133,14 @@ const STATUS_META: Record<
   },
 };
 
-function sourceLink(item: PaymentRequestItem) {
-  const id = encodeURIComponent(item.source_ref || "");
-  switch (item.source_type) {
-    case "TRIP_EXPENSE": return `/trips/${id}/expenses`;
-    case "TRIP_VENDOR_PAYMENT": return "/finance/vendor-trip-ledger";
-    case "VENDOR_PAYMENT":
-    case "VENDOR_SETTLEMENT": return "/finance/vendor-debt";
-    case "SALARY_ADVANCE": return "/finance/salary-advances";
-    case "DELIVERY_RUN_EXPENSE": return `/delivery/hcm-runs?run=${id}`;
-    default: return undefined;
-  }
-}
-
 export default function PaymentRequestsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const currentUser = getStoredAuthUser();
   const roleMask = Number(currentUser?.role_mask || 0);
-  const canApprove = (roleMask & 128) !== 0;
   const canEdit = (item: PaymentRequestItem) => String(currentUser?.id) === String(item.requester_id) || (roleMask & 64) !== 0;
 
   const [items, setItems] = useState<PaymentRequestItem[]>([]);
-  const [funds, setFunds] = useState<CashFundOption[]>([]);
   const [hubs, setHubs] = useState<HubOption[]>([]);
   const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<string[]>(
@@ -188,17 +175,14 @@ export default function PaymentRequestsPage() {
     useState<PaymentRequestItem | null>(null);
   const [rejectingItem, setRejectingItem] =
     useState<PaymentRequestItem | null>(null);
+  const [sourceItem, setSourceItem] = useState<PaymentRequestItem | null>(null);
 
   const loadLookups = useCallback(async () => {
-    const [fundRes, hubRes, vendorRes, categoryRes] = await Promise.allSettled([
-      canApprove ? apiRequest<CashFundOption[]>("/finance/cash-funds") : Promise.resolve([] as CashFundOption[]),
+    const [hubRes, vendorRes, categoryRes] = await Promise.allSettled([
       apiRequest<HubOption[]>("/hubs"),
       apiRequest<VendorOption[]>("/vendors"),
       loadExpenseCategoryNames(),
     ]);
-    if (fundRes.status === "fulfilled" && Array.isArray(fundRes.value)) {
-      setFunds(fundRes.value.filter((f) => f.is_active !== false));
-    }
     if (hubRes.status === "fulfilled" && Array.isArray(hubRes.value)) {
       setHubs(hubRes.value);
     }
@@ -212,7 +196,7 @@ export default function PaymentRequestsPage() {
     ) {
       setExpenseCategories(categoryRes.value);
     }
-  }, [canApprove]);
+  }, []);
 
   const loadRequests = useCallback(async () => {
     setLoading(true);
@@ -667,8 +651,6 @@ export default function PaymentRequestsPage() {
               ) : (
                 filteredItems.map((item) => {
                   const meta = STATUS_META[item.status] || STATUS_META.PENDING_TREASURY;
-                  const isFinal =
-                    item.status === "APPROVED" || item.status === "REJECTED";
                   return (
                     <tr
                       key={item.id}
@@ -710,7 +692,7 @@ export default function PaymentRequestsPage() {
                         <p className="font-semibold text-slate-900">
                           {item.content}
                         </p>
-                        {sourceLink(item) && <Link to={sourceLink(item)!} className="text-[11px] font-bold text-primary underline">Mở chứng từ nguồn</Link>}
+                        {item.source_type && <button type="button" onClick={() => setSourceItem(item)} className="text-left text-[11px] font-bold text-primary underline">Mở chứng từ nguồn</button>}
                         {item.note && (
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             {item.note}
@@ -774,7 +756,7 @@ export default function PaymentRequestsPage() {
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {canApprove && !isFinal && (
+                          {item.can_approve && (
                             <>
                               <button
                                 type="button"
@@ -840,20 +822,20 @@ export default function PaymentRequestsPage() {
       {approvingItem && (
         <ApprovePaymentRequestModal
           item={approvingItem}
-          funds={funds}
           expenseCategories={expenseCategories}
           onClose={() => setApprovingItem(null)}
+          onOpenSource={() => setSourceItem(approvingItem)}
           onApproved={async (msg) => {
             setApprovingItem(null);
             setSuccessMsg(msg);
-            await Promise.all([loadRequests(), loadLookups()]);
+            await loadRequests();
           }}
         />
       )}
 
       {resubmittingItem && (
         <ApprovePaymentRequestModal
-          item={resubmittingItem} resubmit funds={[]} expenseCategories={expenseCategories}
+          item={resubmittingItem} resubmit expenseCategories={expenseCategories}
           onClose={() => setResubmittingItem(null)}
           onApproved={async (message) => {
             setResubmittingItem(null);
@@ -875,6 +857,7 @@ export default function PaymentRequestsPage() {
           }}
         />
       )}
+      {sourceItem && <PaymentRequestSourceDialog key={sourceItem.id} item={sourceItem} onClose={() => setSourceItem(null)} />}
     </div>
   );
 }
@@ -1149,11 +1132,11 @@ function CreatePaymentRequestModal({
   );
 }
 
-function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, onApproved, resubmit = false }: {
+function ApprovePaymentRequestModal({ item, expenseCategories, onClose, onOpenSource, onApproved, resubmit = false }: {
   item: PaymentRequestItem;
-  funds: CashFundOption[];
   expenseCategories: string[];
   onClose: () => void;
+  onOpenSource?: () => void;
   onApproved: (message: string) => Promise<void>;
   resubmit?: boolean;
 }) {
@@ -1168,8 +1151,20 @@ function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, o
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const eligibleFunds = funds.filter((fund) => !fund.hub_id || !item.hub_id || String(fund.hub_id) === item.hub_id);
+  const [funds, setFunds] = useState<CashFundOption[]>();
+  const [fundError, setFundError] = useState("");
+  const eligibleFunds = funds?.filter((fund) => fund.is_active !== false && (!fund.hub_id || !item.hub_id || String(fund.hub_id) === item.hub_id)) ?? [];
   const categories = [...new Set([category, ...expenseCategories].filter(Boolean))];
+
+  useEffect(() => {
+    if (resubmit) return;
+    const abort = new AbortController();
+    void apiRequest<CashFundOption[]>("/finance/cash-funds", { signal: abort.signal }).then(
+      (result) => { if (!abort.signal.aborted) setFunds(result); },
+      (failure: unknown) => { if (!abort.signal.aborted) setFundError(failure instanceof Error ? failure.message : "Không tải được quỹ chi."); },
+    );
+    return () => abort.abort();
+  }, [resubmit]);
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1195,6 +1190,7 @@ function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, o
       <form onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="treasury-action-title" className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-auto rounded-2xl bg-white p-5 shadow-2xl">
         <h2 id="treasury-action-title" className="font-black">{resubmit ? "Sửa và gửi lại" : "Duyệt chi"} · {item.request_code}</h2>
         <p className="text-sm text-slate-700">{item.content} · {formatMoney(item.amount)}</p>
+        {item.source_type && onOpenSource && <button type="button" onClick={onOpenSource} className="text-xs font-bold text-primary underline">Mở chứng từ nguồn</button>}
         {resubmit && item.rejected_reason && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-800">{item.rejected_reason}</p>}
         <label className="block text-xs font-bold">Mục hạch toán
           <select required value={category} disabled={Boolean(item.cost_category) && (!resubmit || item.source_type === 'SALARY_ADVANCE')} onChange={(event) => setCategory(event.target.value)} className={inputClass}>
@@ -1215,8 +1211,8 @@ function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, o
           </label>
           <ReceiptImagePicker images={attachments} onChange={setAttachments} onUploadingChange={setUploading} disabled={saving} />
         </> : <label className="block text-xs font-bold">Quỹ chi
-          <select required value={fundId} onChange={(event) => setFundId(event.target.value)} className={inputClass}>
-            <option value="">Chọn quỹ chi</option>
+          <select required disabled={!eligibleFunds.length} value={fundId} onChange={(event) => setFundId(event.target.value)} className={inputClass}>
+            <option value="">{fundError ? "Không tải được quỹ chi" : !funds ? "Đang tải quỹ chi…" : eligibleFunds.length ? "Chọn quỹ chi" : "Không có quỹ chi phù hợp"}</option>
             {eligibleFunds.map((fund) => <option key={fund.id} value={fund.id}>{fundLabel(fund)}</option>)}
           </select>
         </label>}
@@ -1226,9 +1222,10 @@ function ApprovePaymentRequestModal({ item, funds, expenseCategories, onClose, o
           <ReceiptImagePicker images={proof} onChange={(urls) => setProof(urls.slice(-1))} onUploadingChange={setUploading} disabled={saving} />
         </div>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        {fundError && <p role="alert" className="text-sm text-red-700">{fundError}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={saving} className="rounded-lg border px-3 py-2 text-sm font-bold">Đóng</button>
-          <button type="submit" disabled={saving || uploading} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-60">
+          <button type="submit" disabled={saving || uploading || (!resubmit && !fundId)} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-60">
             {saving ? "Đang lưu…" : resubmit ? "Gửi duyệt lại" : "Xác nhận chi"}
           </button>
         </div>

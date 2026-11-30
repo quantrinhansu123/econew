@@ -155,6 +155,25 @@ describe('UsersService', () => {
     await expect(service.assignRole('1', { role_mask: Roles.DRIVER }, user)).rejects.toThrow(ForbiddenException);
   });
 
+  it('allows a manager to grant and revoke treasurer for another account', async () => {
+    const target = { ...user, role_mask: Roles.ACCOUNTANT } as UserEntity;
+    const manager = { ...user, id: '2', role_mask: Roles.MANAGER } as UserEntity;
+    usersRepository.findOne.mockResolvedValue(target);
+
+    await expect(service.assignRole('1', { role_mask: Roles.ACCOUNTANT | Roles.TREASURER }, manager))
+      .resolves.toMatchObject({ role_mask: Roles.ACCOUNTANT | Roles.TREASURER });
+    await expect(service.assignRole('1', { role_mask: Roles.ACCOUNTANT }, manager))
+      .resolves.toMatchObject({ role_mask: Roles.ACCOUNTANT });
+  });
+
+  it('rejects granting treasurer to the current manager', async () => {
+    const manager = { ...user, role_mask: Roles.MANAGER } as UserEntity;
+    usersRepository.findOne.mockResolvedValue(manager);
+
+    await expect(service.assignRole(manager.id, { role_mask: Roles.MANAGER | Roles.TREASURER }, manager))
+      .rejects.toThrow(ForbiddenException);
+  });
+
   it('MANAGER cannot assign DIRECTOR role', async () => {
     const actor = { ...user, id: '2', role_mask: Roles.MANAGER } as UserEntity;
     await expect(service.assignRole('1', { role_mask: Roles.DIRECTOR }, actor)).rejects.toThrow(ForbiddenException);

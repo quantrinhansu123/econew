@@ -16,6 +16,7 @@ import { CashFundEntity } from './cash-fund.entity';
 import type { ApprovePaymentRequestDto, CreatePaymentRequestDto, ResubmitPaymentRequestDto } from './dto/payment-request.dto';
 import { RESUBMITTED_STATUS, TREASURY_PENDING, submitPaymentProposal } from './payment-proposal';
 import { PaymentRequestEntity } from './payment-request.entity';
+import { readPaymentRequestSource } from './payment-request-source';
 
 @Injectable()
 export class TreasuryService {
@@ -35,6 +36,21 @@ export class TreasuryService {
       hubId: dto.hub_id || getDefaultHubId(user), vendorId: dto.vendor_id,
       attachments: dto.attachment_urls, source: dto.source?.trim() || 'Nội bộ',
     }, user));
+  }
+
+  async readSource(id: string, user: UserEntity) {
+    if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
+      throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
+    }
+    const request = await this.source.getRepository(PaymentRequestEntity).findOne({ where: { id } });
+    const assignedHubs = getAssignedHubIds(user);
+    const canReadAll = isManager(user.role_mask) || hasRole(user.role_mask, Roles.ACCOUNTANT);
+    const canReadAtHub = hasRole(user.role_mask, Roles.TREASURER) && assignedHubs.length > 0
+      && (request?.hub_id == null || assignedHubs.includes(String(request.hub_id)));
+    if (!request || (!canReadAll && !canReadAtHub && request.requester_id !== user.id)) {
+      throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
+    }
+    return readPaymentRequestSource(this.source.manager, request);
   }
 
   approve(id: string, dto: ApprovePaymentRequestDto, user: UserEntity) {

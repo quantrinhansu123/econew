@@ -21,6 +21,7 @@ import { QueryReconciliationsDto } from './dto/query-reconciliations.dto';
 import { UpdateCashFundDto } from './dto/update-cash-fund.dto';
 import { UpdateReconciliationDto } from './dto/update-reconciliation.dto';
 import { UpdateRemittanceStatusDto } from './dto/update-remittance-status.dto';
+import { TREASURY_PENDING } from './payment-proposal';
 import { FinanceReconciliationEntity } from './reconciliation.entity';
 
 type Scope = { hubId?: string; canViewSystem: boolean; canViewProfit: boolean };
@@ -564,10 +565,11 @@ export class FinanceService {
       where.push(`pr.request_date <= ${addParam(query.date_to.trim())}::date`);
     }
 
-    const isFinanceOrMgr = [Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR].some((role) => hasRole(currentUser.role_mask, role));
+    const treasury = hasRole(currentUser.role_mask, Roles.TREASURER);
+    const assignedHubIds = getAssignedHubIds(currentUser);
+    const isFinanceOrMgr = isManager(currentUser.role_mask) || hasRole(currentUser.role_mask, Roles.ACCOUNTANT);
     if (!isFinanceOrMgr) {
-      const assignedHubIds = getAssignedHubIds(currentUser);
-      if (assignedHubIds.length && hasRole(currentUser.role_mask, Roles.TREASURER)) {
+      if (assignedHubIds.length && treasury) {
         where.push(`(pr.requester_id = ${addParam(currentUser.id)}::bigint OR pr.hub_id = ANY(${addParam(assignedHubIds)}::bigint[]) OR pr.hub_id IS NULL)`);
       } else {
         where.push(`pr.requester_id = ${addParam(currentUser.id)}::bigint`);
@@ -627,6 +629,8 @@ export class FinanceService {
     return rows.map((row) => ({
       ...row,
       amount: Number(row.amount ?? 0),
+      can_approve: treasury && TREASURY_PENDING.includes(String(row.status))
+        && (row.hub_id == null || isManager(currentUser.role_mask) || assignedHubIds.includes(String(row.hub_id))),
     }));
   }
 

@@ -37,6 +37,7 @@ export interface TripSummary {
 export interface LastMileWaybill {
   id: string | number;
   task_id?: string | null;
+  hcm_run_eligible?: boolean;
   split_id?: string | number | null;
   waybill_code: string;
   sender_info: string;

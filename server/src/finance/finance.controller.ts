@@ -90,6 +90,12 @@ export class FinanceController {
     return this.financeService.listPaymentRequests(query, currentUser);
   }
 
+  @Get('payment-requests/:id/source')
+  @RequireRoles(...ALL_STAFF_ROLES)
+  paymentRequestSource(@Param('id') id: string, @CurrentUser() currentUser: UserEntity) {
+    return this.treasury.readSource(id, currentUser);
+  }
+
   @Post('payment-requests')
   @RequireRoles(...ALL_STAFF_ROLES)
   @ApiOperation({ summary: 'Create a payment request' })

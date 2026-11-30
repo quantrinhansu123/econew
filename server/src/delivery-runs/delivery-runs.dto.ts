@@ -10,6 +10,7 @@ export class CreateDeliveryRunDto {
   @IsOptional() @IsString() @MaxLength(32) license_plate?: string;
   @IsDateString() planned_departure_at: string;
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999_999_999_999) freight?: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @Matches(/^(waybill|split):\d+$/, { each: true }) task_keys?: string[];
 }
 
 export class DeliveryRunTasksDto {

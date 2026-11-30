@@ -56,6 +56,7 @@ import { CustomerEntity } from '../customers/customer.entity';
 import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
+import { findHcmReadyTasks } from '../delivery-runs/hcm-ready-tasks';
 
 type WaybillRecord = WaybillEntity & Record<string, any>;
 type WaybillAuditValue = string | number | boolean | null;
@@ -357,7 +358,7 @@ export class WaybillsService {
     const page = query.page ?? 1;
     const limit = clampPaginationLimit(query.limit, 100);
     // Keep the selected IDs, hub scope and hydrated rows in one database snapshot.
-    const { rows, waybills, splits } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+    const { rows, waybills, splits, hcmReadyKeys } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
       const repository = manager.getRepository(WaybillEntity);
       const scope = repository.createQueryBuilder('waybill')
         .select('waybill.id', 'id')
@@ -386,7 +387,22 @@ export class WaybillsService {
         where: { id: In(splitIds) },
         relations: ['trip', 'trip.truck', 'truck'],
       }) : [];
-      return { rows, waybills, splits };
+      const hcmReadyKeys = new Set<string>();
+      if (isManager(currentUser.role_mask) || hasRole(currentUser.role_mask, Roles.DISPATCHER)) {
+        const hcmWaybills = waybills.filter((waybill) => waybill.dest_hub?.code?.toUpperCase() === 'HCM'
+          && (isManager(currentUser.role_mask) || hubIds.includes(waybill.dest_hub_id)));
+        if (hcmWaybills.length) {
+          const ids = new Set(hcmWaybills.map((waybill) => waybill.id));
+          const keys = rows.flatMap((row) => row.waybill_id && ids.has(row.waybill_id)
+            && (row.task_state === WaybillStatus.AT_DEST_HUB || row.task_state === WaybillStatus.DELIVERED)
+            ? [row.split_id ? `split:${row.split_id}` : `waybill:${row.waybill_id}`] : []);
+          if (keys.length) {
+            const ready = await findHcmReadyTasks(manager, hcmWaybills[0].dest_hub_id, keys, null, '', 0, '', [...ids]);
+            for (const task of ready) hcmReadyKeys.add(task.task_key);
+          }
+        }
+      }
+      return { rows, waybills, splits, hcmReadyKeys };
     });
 
     const waybillById = new Map(waybills.map((waybill) => [waybill.id, this.sanitize(waybill, currentUser)]));
@@ -395,9 +411,11 @@ export class WaybillsService {
       const waybill = row.waybill_id == null ? undefined : waybillById.get(row.waybill_id);
       const split = row.split_id == null ? null : splitById.get(row.split_id);
       if (!waybill || split === undefined || row.task_state == null) return [];
+      const taskId = split ? `split:${split.id}` : `waybill:${waybill.id}`;
       return [{
         ...this.mapInventoryTripLine(waybill, split),
-        task_id: split ? `split:${split.id}` : `waybill:${waybill.id}`,
+        task_id: taskId,
+        hcm_run_eligible: hcmReadyKeys.has(taskId),
         current_state: row.task_state,
         status: row.task_state,
         ...(split ? { trip: split.trip ?? null } : {}),

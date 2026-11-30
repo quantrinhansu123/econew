@@ -6,6 +6,7 @@ import { submitPaymentProposal } from '../finance/payment-proposal';
 import type { UserEntity } from '../users/user.entity';
 import { WaybillsService } from '../waybills/waybills.service';
 import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type ProposeDeliveryRunExpenseDto } from './delivery-runs.dto';
+import { findHcmReadyTasks, type RunTask } from './hcm-ready-tasks';
 
 interface DeliveryRun {
   id: string;
@@ -18,51 +19,14 @@ interface DeliveryRun {
   departed_at: string | null;
 }
 
-export interface RunTask {
-  task_key: string;
-  waybill_id: string;
-  split_id: string | null;
-  trip_id: string | null;
-  package_count: number;
-}
-
-const READY_TASKS = `
-  WITH ready_bills AS (
-    SELECT w.id, w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.package_count, w.current_state,
-      w.delivery_scheduled_at
-    FROM waybills w
-    WHERE w.dest_hub_id = $1 AND w.deleted_at IS NULL AND w.delivery_preparation_status = 'READY'
-      AND w.delivery_assignment_type IS DISTINCT FROM 'CUSTOMER_PICKUP'
-      AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB')
-      AND ($2::text = '' OR w.waybill_code ILIKE $2 OR w.receiver_name ILIKE $2 OR w.receiver_phone ILIKE $2)
-  ), tasks AS (
-    SELECT 'waybill:' || w.id AS task_key, w.id AS waybill_id, NULL::bigint AS split_id, NULL::bigint AS trip_id,
-      GREATEST(COALESCE(w.package_count, 1), 1) AS package_count,
-      w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at
-    FROM ready_bills w WHERE w.current_state = 'AT_DEST_HUB'
-      AND NOT EXISTS (SELECT 1 FROM waybill_splits s WHERE s.waybill_id = w.id)
-    UNION ALL
-    SELECT 'split:' || s.id, w.id, s.id, s.trip_id, s.package_count,
-      w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at
-    FROM ready_bills w JOIN waybill_splits s ON s.waybill_id = w.id
-    JOIN trips t ON t.id = s.trip_id AND t.status = 'ARRIVED'
-    WHERE s.load_status = 'ARRIVED' AND s.package_count > 0
-  )
-  SELECT tasks.* FROM tasks
-  WHERE ($3::text[] IS NULL OR task_key = ANY($3)) AND NOT EXISTS (
-    SELECT 1 FROM delivery_run_tasks x WHERE x.task_key = tasks.task_key
-      AND x.released_at IS NULL AND x.handed_over_at IS NULL AND x.run_id IS DISTINCT FROM $4::bigint
-  )
-  ORDER BY delivery_scheduled_at ASC NULLS LAST, waybill_id DESC, split_id
-  LIMIT $5 OFFSET $6`;
-
 @Injectable()
 export class DeliveryRunsService {
   constructor(private readonly source: DataSource, private readonly waybills: WaybillsService) {}
 
-  async ready(user: UserEntity, q = '', page = 1) {
+  async ready(user: UserEntity, q = '', page = 1, status = '') {
     const hub = await this.hub(this.source.manager, user);
-    const rows = await this.readyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100), Math.max(0, Math.min(1000, page - 1)) * 50);
+    const filter = status === 'DELIVERED' || status === 'AT_DEST_HUB' ? status : '';
+    const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100), Math.max(0, Math.min(1000, page - 1)) * 50, filter);
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
   }
 
@@ -101,7 +65,7 @@ export class DeliveryRunsService {
     const hub = await this.hub(this.source.manager, user);
     const run = await this.getRun(this.source.manager, id, hub);
     const [tasks, expenses] = await Promise.all([
-      this.source.query(`SELECT a.id, a.task_key, a.package_count, a.handed_over_at, w.waybill_code,
+      this.source.query(`SELECT a.id, a.task_key, a.waybill_id, a.package_count, a.handed_over_at, w.waybill_code,
         w.receiver_name, w.receiver_phone, w.receiver_address, COALESCE(s.load_status, w.current_state::text) AS delivery_status
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id
@@ -136,6 +100,7 @@ export class DeliveryRunsService {
       if (dto.freight) {
         await manager.query(`INSERT INTO delivery_run_expenses (run_id, kind, amount) VALUES ($1, 'FREIGHT', $2)`, [run.id, dto.freight]);
       }
+      if (dto.task_keys?.length) await this.loadTasks(manager, hub, run.id, dto.task_keys);
       return run as { id: string };
     });
   }
@@ -145,17 +110,7 @@ export class DeliveryRunsService {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
       if (run.departed_at) throw new ConflictException('Chuyến đã bàn giao');
-      const requested = [...new Set(keys)];
-      const candidates = await this.readyTasks(manager, hub, requested, id);
-      if (candidates.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
-      await this.lockTasks(manager, candidates);
-      const tasks = await this.readyTasks(manager, hub, requested, id);
-      if (tasks.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
-      await manager.query(`INSERT INTO delivery_run_tasks (run_id, task_key, waybill_id, split_id, trip_id, package_count)
-        SELECT $1, t.task_key, t.waybill_id, t.split_id, t.trip_id, t.package_count
-        FROM jsonb_to_recordset($2::jsonb) AS t(task_key text, waybill_id bigint, split_id bigint, trip_id bigint, package_count int)
-        ON CONFLICT (task_key) WHERE released_at IS NULL AND handed_over_at IS NULL DO NOTHING`, [id, JSON.stringify(tasks)]);
-      return { loaded: tasks.length };
+      return this.loadTasks(manager, hub, id, keys);
     });
   }
 
@@ -177,12 +132,13 @@ export class DeliveryRunsService {
       const loaded: RunTask[] = await manager.query('SELECT * FROM delivery_run_tasks WHERE run_id = $1 AND released_at IS NULL ORDER BY waybill_id, split_id', [id]);
       if (!loaded.length) throw new BadRequestException('Cần xếp vận đơn trước khi bàn giao');
       await this.lockTasks(manager, loaded);
-      const ready = await this.readyTasks(manager, hub, loaded.map((task) => task.task_key), id);
+      const ready = await findHcmReadyTasks(manager, hub, loaded.map((task) => task.task_key), id);
       const byKey = new Map(ready.map((task) => [task.task_key, task]));
       if (ready.length !== loaded.length || loaded.some((task) => byKey.get(task.task_key)?.package_count !== task.package_count)) {
         throw new ConflictException('Có vận đơn thay đổi sau khi xếp xe. Gỡ và xếp lại vận đơn trước khi bàn giao');
       }
-      await this.waybills.handoverDeliveryRun(manager, loaded, run, user);
+      const awaitingDelivery = ready.filter((task) => task.delivery_status !== 'DELIVERED');
+      if (awaitingDelivery.length) await this.waybills.handoverDeliveryRun(manager, awaitingDelivery, run, user);
       await manager.query('UPDATE delivery_run_tasks SET handed_over_at = now() WHERE run_id = $1 AND released_at IS NULL', [id]);
       await manager.query('UPDATE delivery_runs SET departed_at = now() WHERE id = $1', [id]);
       return { success: true };
@@ -237,8 +193,18 @@ export class DeliveryRunsService {
     return run;
   }
 
-  private readyTasks(manager: EntityManager, hub: string, keys: string[] | null, runId: string | null, q = '', offset = 0): Promise<RunTask[]> {
-    return manager.query(READY_TASKS, [hub, q ? `%${q}%` : '', keys, runId, keys?.length ?? 51, offset]);
+  private async loadTasks(manager: EntityManager, hub: string, runId: string, keys: string[]) {
+    const requested = [...new Set(keys)];
+    const candidates = await findHcmReadyTasks(manager, hub, requested, runId);
+    if (candidates.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
+    await this.lockTasks(manager, candidates);
+    const tasks = await findHcmReadyTasks(manager, hub, requested, runId);
+    if (tasks.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
+    await manager.query(`INSERT INTO delivery_run_tasks (run_id, task_key, waybill_id, split_id, trip_id, package_count)
+      SELECT $1, t.task_key, t.waybill_id, t.split_id, t.trip_id, t.package_count
+      FROM jsonb_to_recordset($2::jsonb) AS t(task_key text, waybill_id bigint, split_id bigint, trip_id bigint, package_count int)
+      ON CONFLICT (task_key) WHERE released_at IS NULL AND handed_over_at IS NULL DO NOTHING`, [runId, JSON.stringify(tasks)]);
+    return { loaded: tasks.length };
   }
 
   private async lockTasks(manager: EntityManager, tasks: RunTask[]) {

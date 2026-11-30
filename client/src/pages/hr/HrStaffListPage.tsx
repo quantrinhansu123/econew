@@ -539,6 +539,7 @@ export default function HrStaffListPage() {
         errors={fieldErrors}
         submitting={submitting}
         canSetDirector={canDelete}
+        canSetTreasurer={canDelete || !editingUser || !isSelf(editingUser)}
         hubs={hubs}
         setField={setFormField}
         onClose={() => setFormOpen(false)}

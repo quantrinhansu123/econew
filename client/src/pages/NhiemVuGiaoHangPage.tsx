@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Building2, Columns3, CreditCard, Edit, History, Loader2, MapPin, PackageOpen, Phone, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ApiError, apiRequest } from '../lib/api';
@@ -65,10 +65,12 @@ const loadDeliveryColumnIds = (): DeliveryColumnId[] => {
 };
 
 export default function NhiemVuGiaoHangPage() {
+  const navigate = useNavigate();
   const user = useMemo(() => getStoredAuthUser(), []);
   const roleMask = user?.role_mask ?? 0;
   const allowed = canAct(roleMask);
   const isManager = (roleMask & (MANAGER | DIRECTOR)) !== 0;
+  const canSelectHcm = canDispatchDelivery(roleMask);
 
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState('AT_DEST_HUB,OUT_FOR_DELIVERY');
@@ -101,11 +103,12 @@ export default function NhiemVuGiaoHangPage() {
   const [printOpen, setPrintOpen] = useState(false);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
   const [visibleColumnIds, setVisibleColumnIds] = useState<DeliveryColumnId[]>(loadDeliveryColumnIds);
+  const [selectedHcmTasks, setSelectedHcmTasks] = useState<Record<string, string>>({});
   const selectedTaskHubId = String(statusWaybill?.dest_hub_id || dispatchWaybill?.dest_hub_id || destHubId || (!isManager ? user?.hub_id : '') || '');
   const resourcesLoading = resourcesHubId !== selectedTaskHubId;
   const { routes, isLoading: routesLoading } = useDeliveryRoutes(true, selectedTaskHubId);
   const visibleColumns = DELIVERY_COLUMNS.filter((column) => visibleColumnIds.includes(column.id));
-  const deliveryGridStyle = { '--delivery-grid': visibleColumns.map((column) => column.width).join(' ') } as CSSProperties;
+  const deliveryGridStyle = { '--delivery-grid': [...(canSelectHcm ? ['26px'] : []), ...visibleColumns.map((column) => column.width)].join(' ') } as CSSProperties;
 
   const toggleColumn = (column: typeof DELIVERY_COLUMNS[number]) => {
     if (column.required) return;
@@ -139,9 +142,28 @@ export default function NhiemVuGiaoHangPage() {
       });
   }, [waybills]);
   const displayedWaybills = useMemo(() => waybills.filter((waybill) => {
-    if (preparationFilter && String(waybill.delivery_preparation_status || 'PENDING_CONFIRMATION') !== preparationFilter) return false;
+    const preparation = waybill.delivery_preparation_status || 'PENDING_CONFIRMATION';
+    const processingFilter = preparation === 'READY'
+      ? waybill.delivery_assignment_type === 'CUSTOMER_PICKUP' ? 'READY_PICKUP' : 'READY_DISPATCH'
+      : preparation;
+    if (preparationFilter && processingFilter !== preparationFilter) return false;
     return !tripFilter || String(waybill.trip_id || '') === tripFilter;
   }), [preparationFilter, tripFilter, waybills]);
+  const visibleHcmTasks = displayedWaybills.filter((waybill) => waybill.hcm_run_eligible && waybill.task_id);
+  const allHcmSelected = visibleHcmTasks.length > 0 && visibleHcmTasks.every((waybill) => selectedHcmTasks[waybill.task_id!]);
+  const hcmSelectionCount = Object.keys(selectedHcmTasks).length;
+
+  function selectHcmTasks(waybills: LastMileWaybill[], checked: boolean) {
+    setSelectedHcmTasks((current) => {
+      const next = { ...current };
+      for (const waybill of waybills) {
+        if (!waybill.task_id) continue;
+        if (checked) next[waybill.task_id] = waybill.waybill_code;
+        else delete next[waybill.task_id];
+      }
+      return next;
+    });
+  }
   const dispatchManifestCount = useMemo(() => new Set(displayedWaybills
     .filter((waybill) => normalizeStatus(waybill) === 'OUT_FOR_DELIVERY' && waybill.delivery_assignment_type)
     .map((waybill) => `${waybill.route_code || ''}|${String(waybill.last_mile_license_plate || waybill.last_mile_truck?.bks || waybill.last_mile_truck?.license_plate || waybill.last_mile_vendor_id || waybill.last_mile_driver_id || '').trim().toUpperCase()}`)).size, [displayedWaybills]);
@@ -322,6 +344,7 @@ export default function NhiemVuGiaoHangPage() {
             <option value="IN_TRANSIT">Xe đang chạy · lập kế hoạch</option>
             <option value="AT_DEST_HUB">Chờ phân giao</option>
             <option value="OUT_FOR_DELIVERY">Đang giao</option>
+            <option value="DELIVERED">Đã giao</option>
             <option value="DELIVERED,RETURNED">Đã hoàn tất · sửa điều phối / lịch sử</option>
             <option value="IN_TRANSIT,AT_DEST_HUB,OUT_FOR_DELIVERY,DELIVERED,RETURNED">Tất cả các bước</option>
           </FilterSelect>
@@ -338,7 +361,13 @@ export default function NhiemVuGiaoHangPage() {
             <option value="PP">PP</option><option value="CC">CC</option><option value="COD">COD</option>
           </FilterSelect>
           <FilterSelect icon={<PackageOpen size={15} />} value={preparationFilter} onChange={setPreparationFilter} label="Xử lý giao">
-            <option value="">Tất cả xử lý</option><option value="PENDING_CONFIRMATION">Chờ gọi xác nhận</option><option value="READY">Sẵn sàng giao</option><option value="SCHEDULED">Lưu kho hẹn ngày</option><option value="NEEDS_ACTION">Cần xử lý</option><option value="HOLD">Lưu kho chờ xử lý</option>
+            <option value="">Tất cả xử lý</option>
+            <option value="PENDING_CONFIRMATION">Chờ gọi xác nhận</option>
+            <option value="READY_PICKUP">Sẵn sàng giao · khách tới lấy</option>
+            <option value="READY_DISPATCH">Sẵn sàng giao · điều phối xe</option>
+            <option value="SCHEDULED">Lưu kho hẹn ngày</option>
+            <option value="NEEDS_ACTION">Cần xử lý</option>
+            <option value="HOLD">Lưu kho chờ xử lý</option>
           </FilterSelect>
           <FilterSelect icon={<Truck size={15} />} value={tripFilter} onChange={setTripFilter} label="Chuyến xe">
             <option value="">Tất cả chuyến / xe</option>
@@ -357,6 +386,15 @@ export default function NhiemVuGiaoHangPage() {
           <button type="button" disabled={!dispatchManifestCount} onClick={() => setPrintOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-[12px] font-extrabold text-white disabled:opacity-50"><Printer size={15}/>In bảng kê phát ({dispatchManifestCount})</button>
           <button type="button" title="Làm mới" onClick={() => void loadTasks()} className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-white text-muted-foreground hover:text-primary"><RefreshCw size={16} /></button>
         </div>
+        {hcmSelectionCount > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={hcmSelectionCount > 100} onClick={() => navigate('/delivery/hcm-runs', { state: { selectedHcmTasks } })} className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-bold text-white disabled:opacity-50">
+              <Truck size={15} /> Tạo chuyến giao HCM ({hcmSelectionCount})
+            </button>
+            <button type="button" onClick={() => setSelectedHcmTasks({})} className="h-9 rounded-lg border border-border px-3 text-sm font-semibold">Bỏ chọn</button>
+            {hcmSelectionCount > 100 && <span role="status" className="text-sm text-amber-700">Chọn tối đa 100 dòng mỗi lần.</span>}
+          </div>
+        )}
         {!allowed && (
           <p className="mt-2 text-[12px] font-bold text-amber-700">
             Tài khoản cần quyền Tài xế / Điều phối / Quản lý để thao tác giao hàng.
@@ -401,6 +439,7 @@ export default function NhiemVuGiaoHangPage() {
       ) : (
         <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-white shadow-sm">
           <div style={deliveryGridStyle} className="delivery-task-grid sticky top-0 z-10 hidden gap-3 border-b border-border bg-slate-50 px-3 py-2 text-[10px] font-black uppercase tracking-wide text-muted-foreground xl:grid">
+            {canSelectHcm && <input type="checkbox" className="h-4 w-4 accent-primary" aria-label="Chọn tất cả đơn xếp xe HCM đang hiển thị" checked={allHcmSelected} disabled={!visibleHcmTasks.length} onChange={(event) => selectHcmTasks(visibleHcmTasks, event.target.checked)} />}
             {visibleColumns.map((column) => (
               <div key={column.id} className={column.id === 'actions' ? 'text-right' : ''}>
                 <span>{column.label}</span>
@@ -435,6 +474,10 @@ export default function NhiemVuGiaoHangPage() {
                 style={deliveryGridStyle}
                 className="delivery-task-grid grid gap-2 border-b border-border px-3 py-2.5 last:border-b-0 hover:bg-slate-50/70 xl:items-center xl:gap-3"
               >
+                {canSelectHcm && <div className={waybill.hcm_run_eligible ? '' : 'hidden xl:block'}>
+                  {waybill.hcm_run_eligible && waybill.task_id && <input type="checkbox" className="h-4 w-4 accent-primary" aria-label={`Chọn xếp xe HCM cho ${waybill.waybill_code}${waybill.split_id ? ` · phần kiện #${waybill.split_id}` : ''}`}
+                    checked={Boolean(selectedHcmTasks[waybill.task_id])} onChange={(event) => selectHcmTasks([waybill], event.target.checked)} />}
+                </div>}
                 {visibleColumnIds.includes('waybill') && (
                 <div className="min-w-0">
                     <p className="truncate text-[13px] font-extrabold text-primary" title={waybill.waybill_code}>{waybill.waybill_code}</p>
@@ -524,7 +567,6 @@ export default function NhiemVuGiaoHangPage() {
                         : preparation === 'PENDING_CONFIRMATION' ? 'Xác nhận / xử lý' : 'Sửa xử lý'}
                     </button>
                   )}
-                  {canStart && needsHcmRun && <Link className="inline-flex h-8 items-center gap-1 rounded-lg border border-primary px-2.5 text-[11px] font-extrabold text-primary" to={`/delivery/hcm-runs?q=${encodeURIComponent(waybill.waybill_code)}`}><Truck size={13} /> Xếp xe HCM</Link>}
                   {canStart && !needsHcmRun && (
                     <button
                       type="button"

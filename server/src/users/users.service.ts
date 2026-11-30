@@ -4,7 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { Brackets, FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
 import { RemittanceStatus, TripStatus, WaybillState } from '../common/enums';
 import { clampPaginationLimit } from '../common/pagination';
-import { MAX_ROLE_MASK, Roles, hasRole, isDirector, isManager } from '../common/roles';
+import { MAX_ROLE_MASK, Roles, canManageTreasurerRole, hasRole, isDirector, isManager } from '../common/roles';
 import { HubEntity } from '../hubs/hub.entity';
 import { ManifestEntity } from '../manifests/manifest.entity';
 import { ReconciliationEntity } from '../reconciliations/reconciliation.entity';
@@ -47,7 +47,7 @@ export class UsersService {
   async create(dto: CreateUserDto, actor?: UserEntity): Promise<SafeUser> {
     this.assertCanManageSalary(dto.monthly_salary, actor);
     this.validateRoleMask(dto.role_mask);
-    if (!isDirector(actor?.role_mask ?? 0) && hasRole(dto.role_mask, Roles.TREASURER)) throw new ForbiddenException('Chỉ Giám đốc được cấp quyền Thủ quỹ');
+    if (hasRole(dto.role_mask, Roles.TREASURER) && !canManageTreasurerRole(actor)) throw new ForbiddenException('Cần quyền Quản lý hoặc Giám đốc để cấp quyền Thủ quỹ');
     const email = this.normalizeEmail(dto.email);
     const phone = this.normalizePhone(dto.phone);
     await this.ensureUniqueUser(email, phone);
@@ -144,7 +144,9 @@ export class UsersService {
 
     const user = await this.getUserOrThrow(id);
     if (actor && !isDirector(actor.role_mask) && hasRole(user.role_mask, Roles.DIRECTOR) && !hasRole(dto.role_mask, Roles.DIRECTOR)) throw new ForbiddenException('Only directors can remove director role');
-    if (!isDirector(actor?.role_mask ?? 0) && hasRole(user.role_mask ^ dto.role_mask, Roles.TREASURER)) throw new ForbiddenException('Chỉ Giám đốc được thay đổi quyền Thủ quỹ');
+    if (hasRole(user.role_mask ^ dto.role_mask, Roles.TREASURER) && !canManageTreasurerRole(actor, user.id)) {
+      throw new ForbiddenException('Quản lý chỉ được thay đổi quyền Thủ quỹ của tài khoản khác');
+    }
     user.role_mask = dto.role_mask;
     return this.toSafeUser(await this.usersRepository.save(user), isDirector(actor?.role_mask ?? 0));
   }

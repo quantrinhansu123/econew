@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { FindOptionsWhere, Repository } from 'typeorm';
-import { Roles, isDirector, isManager } from '../common/roles';
+import { Roles, canManageTreasurerRole, hasRole, isDirector, isManager } from '../common/roles';
 import { AssignRoleDto } from './dto/assign-role.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { RegisterUserDto } from './dto/register-user.dto';
@@ -96,6 +96,9 @@ export class UsersService {
     }
 
     const user = await this.getUserOrThrow({ id: userId });
+    if (hasRole(user.role_mask ^ role_mask, Roles.TREASURER) && !canManageTreasurerRole(actor, user.id)) {
+      throw new ForbiddenException('Quản lý chỉ được thay đổi quyền Thủ quỹ của tài khoản khác');
+    }
     user.role_mask = role_mask;
     return this.toSafeUser(await this.usersRepository.save(user));
   }
