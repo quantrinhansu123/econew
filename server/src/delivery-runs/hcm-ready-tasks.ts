@@ -1,5 +1,7 @@
 import type { EntityManager } from 'typeorm';
 
+export const HCM_LOCAL_SPLIT_LABEL = 'Giao hàng HCM';
+
 export interface RunTask {
   task_key: string;
   waybill_id: string;
@@ -35,10 +37,10 @@ export function findHcmReadyTasks(
         w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at,
         CASE WHEN s.load_status = 'DELIVERED' THEN 'DELIVERED' ELSE 'AT_DEST_HUB' END
       FROM eligible_bills w JOIN waybill_splits s ON s.waybill_id = w.id
-      JOIN trips t ON t.id = s.trip_id
+      LEFT JOIN trips t ON t.id = s.trip_id
       WHERE s.package_count > 0 AND (
-        (s.load_status = 'DELIVERED' AND t.status IN ('IN_TRANSIT', 'ARRIVED', 'COMPLETED'))
-        OR (s.load_status = 'ARRIVED' AND t.status = 'ARRIVED' AND w.delivery_preparation_status = 'READY'
+        (s.load_status = 'DELIVERED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status IN ('IN_TRANSIT', 'ARRIVED', 'COMPLETED')))
+        OR (s.load_status = 'ARRIVED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status = 'ARRIVED') AND w.delivery_preparation_status = 'READY'
           AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB'))
       )
     )

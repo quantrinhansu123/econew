@@ -13,7 +13,7 @@ import { QueryStaffMemberDto } from './dto/query-staff-member.dto';
 import { CreateStaffDepartmentDto, UpdateStaffDepartmentDto } from './dto/staff-department.dto';
 import { UpdateStaffMemberDto } from './dto/update-staff-member.dto';
 import { UpsertStaffAttendanceDto } from './dto/upsert-staff-attendance.dto';
-import { CreateSalaryAdvanceDto } from './dto/create-salary-advance.dto';
+import { CreateSalaryAdvanceDto, type ProposeSalaryAdvanceDto } from './dto/create-salary-advance.dto';
 import { UpdateSalaryAdvanceDto } from './dto/update-salary-advance.dto';
 import { UpsertPayrollAdjustmentDto } from './dto/upsert-payroll-adjustment.dto';
 import { CreateSalaryPaymentDto } from './dto/create-salary-payment.dto';
@@ -298,7 +298,7 @@ export class StaffMemberService {
     return qb.getMany();
   }
 
-  async proposeSalaryAdvance(dto: Omit<CreateSalaryAdvanceDto, 'fund_id'>, currentUser: UserEntity) {
+  async proposeSalaryAdvance(dto: ProposeSalaryAdvanceDto, currentUser: UserEntity) {
     const staff = await this.staffRepository.findOne({ where: { id: dto.staff_member_id } });
     if (!staff || staff.employment_status !== 'ACTIVE') throw new NotFoundException('Nhân sự không tồn tại hoặc đã nghỉ');
     const hubId = dto.hub_id || staff.hub_id;
@@ -310,7 +310,8 @@ export class StaffMemberService {
       amount: dto.amount, beneficiary: staff.full_name, content: `Tạm ứng lương ${staff.full_name}`,
       category: '334-Phải trả người lao động', note: dto.note, date: dto.advance_date, hubId: String(hubId),
       source: 'Tạm ứng lương', sourceType: 'SALARY_ADVANCE', sourceRef: staff.id,
-      data: { staff_member_id: staff.id, advance_date: dto.advance_date, hub_id: String(hubId) },
+      data: { staff_member_id: staff.id, advance_date: dto.advance_date, hub_id: String(hubId),
+        bank_account_number: dto.bank_account_number, qr_image_url: dto.qr_image_url },
     }, currentUser));
   }
 

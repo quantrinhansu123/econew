@@ -176,4 +176,21 @@ describe('customer payment statement allocation', () => {
     });
     expect(computeCustomerDebtSummary([bill], paidMaps, 0).totalDebt).toBe(0);
   });
+
+  it('uses transfers in bill balances without adding them to cash received or paid out', () => {
+    const bills = [
+      { id: '1', customer_payment_due_amount: 1_800_000 },
+      { id: '2', customer_payment_due_amount: 7_000_000 },
+    ];
+    const vouchers: WaybillCashVoucher[] = [
+      { id: '1', waybill_id: '1', voucher_type: 'Thu', source_type: 'COD_COLLECTION', amount: 6_714_000 },
+      { id: '2', waybill_id: '1', voucher_type: 'Chi', source_type: 'CUSTOMER_OFFSET', amount: 4_914_000 },
+      { id: '3', waybill_id: '2', voucher_type: 'Thu', source_type: 'CUSTOMER_OFFSET', amount: 4_914_000 },
+      { id: '4', waybill_id: '2', voucher_type: 'Thu', source_type: 'MANUAL', amount: 2_086_000 },
+    ];
+    const summary = computeCustomerDebtSummary(bills, buildPaidByWaybill(vouchers), 0);
+    expect(summary.totalDebt).toBe(0);
+    expect(computeVoucherMeta(vouchers)).toMatchObject({ manual_thu: 2_086_000, customer_payout: 0, cod_offset: 6_714_000, net: 8_800_000 });
+    expect(computeVoucherMeta(scopeCashVouchersToBills(vouchers, [bills[1]]))).toMatchObject({ manual_thu: 2_086_000, net: 7_000_000 });
+  });
 });

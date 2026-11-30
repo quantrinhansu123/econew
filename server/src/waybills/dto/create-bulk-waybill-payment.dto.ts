@@ -7,6 +7,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   ValidateNested,
@@ -27,9 +28,15 @@ export class BulkWaybillPaymentItemDto {
 
   @ApiProperty()
   @Type(() => Number)
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(1)
   amount: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expected_remaining?: number;
 }
 
 export class CreateBulkWaybillPaymentDto {
@@ -54,11 +61,29 @@ export class CreateBulkWaybillPaymentDto {
   @Min(1)
   opening_debt_amount?: number;
 
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expected_opening_debt?: number;
+
+  @IsOptional()
+  @IsArray()
+  @Matches(/^\d{1,18}$/, { each: true })
+  credit_waybill_ids?: string[];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expected_cash_amount?: number;
+
   @ApiProperty({ description: 'Sổ quỹ nhận tiền' })
+  @IsOptional()
   @Transform(({ value }) => String(value))
   @IsString()
   @IsNotEmpty()
-  fund_id: string;
+  fund_id?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

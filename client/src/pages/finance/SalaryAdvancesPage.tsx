@@ -14,9 +14,11 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import CashFundSelect from '../../components/finance/CashFundSelect';
 import { RowActionsMenu, RowActionsMenuItem } from '../../components/ui/RowActionsMenu';
+import { ProofImageButton } from '../../components/ImagePreviewModal';
 import { ApiError, apiRequest } from '../../lib/api';
 import { getStoredAuthUser } from '../../lib/authUser';
 import { notifySalaryAdvancesChanged } from '../../lib/salaryAdvanceSync';
+import { IMAGE_UPLOAD_ACCEPT, uploadExpenseReceipt } from '../../lib/uploadImage';
 import {
   formatAmountInput,
   formatAmountInputFromNumber,
@@ -61,9 +63,11 @@ interface AdvanceForm {
   amount: string;
   fund_id: string;
   note: string;
+  bank_account_number?: string;
+  qr_image_url?: string;
 }
 
-const today = new Date().toISOString().slice(0, 10);
+const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' });
 const currentMonth = today.slice(0, 7);
 const emptyForm = (): AdvanceForm => ({ staff_member_id: '', advance_date: today, amount: '', fund_id: '', note: '' });
 const errorMessage = (error: unknown, fallback: string) => error instanceof ApiError ? error.message : fallback;
@@ -130,9 +134,10 @@ export default function SalaryAdvancesPage() {
         .then((value) => { if (!cancelled) setSummary(value); })
         .catch(() => {
           if (cancelled) return;
-          const matching = selectedMonth === month ? rows.filter((row) =>
+          if (selectedMonth !== month || loading || pageError) { setSummary(null); return; }
+          const matching = rows.filter((row) =>
             String(row.staff_member_id || row.staff_member?.id || '') === form.staff_member_id
-            && row.advance_date.slice(0, 7) === selectedMonth) : [];
+            && row.advance_date.slice(0, 7) === selectedMonth);
           setSummary({
             staff_member_id: form.staff_member_id,
             month: selectedMonth,
@@ -143,7 +148,7 @@ export default function SalaryAdvancesPage() {
         .finally(() => { if (!cancelled) setSummaryLoading(false); });
     });
     return () => { cancelled = true; };
-  }, [form.advance_date, form.staff_member_id, formOpen, month, rows]);
+  }, [form.advance_date, form.staff_member_id, formOpen, loading, month, pageError, rows]);
 
   const total = useMemo(() => rows.reduce((sum, row) => sum + Number(row.amount || 0), 0), [rows]);
 
@@ -302,13 +307,30 @@ function AdvanceDialog({ editing, form, staff, staffLoading, staffError, saving,
   onClose: () => void;
   onSubmit: () => void;
 }) {
+  const [qrUploading, setQrUploading] = useState(false);
+  const [qrError, setQrError] = useState('');
+  const monthlySummary = summary?.staff_member_id === form.staff_member_id && summary.month === form.advance_date.slice(0, 7) ? summary : null;
+
+  async function uploadQr(file?: File) {
+    if (!file) return;
+    setQrUploading(true);
+    setQrError('');
+    try {
+      onChange({ qr_image_url: await uploadExpenseReceipt(file) });
+    } catch (error) {
+      setQrError(errorMessage(error, 'Không tải được ảnh QR.'));
+    } finally {
+      setQrUploading(false);
+    }
+  }
+
   return createPortal(
     <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-900/50" onClick={onClose} />
+      <div className="absolute inset-0 bg-slate-900/50" onClick={() => { if (!saving && !qrUploading) onClose(); }} />
       <div className="relative z-10 flex max-h-[94vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-border bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-border p-4">
           <div><p className="text-xs font-bold uppercase text-primary">Chi trả trước lương</p><h2 className="text-lg font-black">{editing ? 'Sửa tiền tạm ứng' : 'Nhập tiền tạm ứng'}</h2></div>
-          <button type="button" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-muted"><X size={18} /></button>
+          <button type="button" onClick={onClose} disabled={saving || qrUploading} aria-label="Đóng form tạm ứng" className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-muted"><X size={18} /></button>
         </div>
         <div className="space-y-3 overflow-y-auto p-5">
           <label className="block text-sm font-bold">
@@ -320,23 +342,34 @@ function AdvanceDialog({ editing, form, staff, staffLoading, staffError, saving,
             {staffError && <span className="mt-1 flex items-center justify-between gap-2 text-xs font-bold text-red-600"><span>{staffError}</span><button type="button" onClick={onReloadStaff} className="shrink-0 underline">Tải lại</button></span>}
           </label>
 
-          {form.staff_member_id && (
-            <div className="flex items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2.5 text-sm font-bold text-blue-800">
-              {summaryLoading ? <Loader2 size={17} className="animate-spin" /> : <Banknote size={17} />}
-              {summaryLoading ? 'Đang tính tổng tạm ứng...' : summary ? `Đã tạm ứng tháng ${formatMonth(summary.month)}: ${formatMoney(summary.total_amount)} (${summary.advance_count} lần)` : 'Chưa lấy được tổng tạm ứng.'}
-            </div>
-          )}
-
           <label className="block text-sm font-bold">Ngày ứng *<input type="date" value={form.advance_date} onChange={(event) => onChange({ advance_date: event.target.value })} className="mt-1 h-10 w-full rounded-lg border border-border px-3" /></label>
           <label className="block text-sm font-bold">Số tiền *<input type="text" inputMode="numeric" value={form.amount} onChange={(event) => onChange({ amount: formatAmountInput(event.target.value) })} placeholder="VD: 1.500.000" className="mt-1 h-10 w-full rounded-lg border border-border px-3 text-right font-bold tabular-nums" /></label>
           {editing && <CashFundSelect value={form.fund_id} onChange={(fundId) => onChange({ fund_id: fundId })} label="Sổ quỹ chi tiền *" />}
           <label className="block text-sm font-bold">Loại chi phí<input readOnly value="334-Phải trả người lao động" className="mt-1 h-10 w-full rounded-lg border border-border bg-slate-50 px-3 text-slate-600" /></label>
+          {!editing && <div className="space-y-2">
+            <label className="block text-sm font-bold">Số tài khoản nhận tạm ứng
+              <input inputMode="numeric" autoComplete="off" maxLength={34} value={form.bank_account_number || ''} onChange={(event) => onChange({ bank_account_number: event.target.value.replace(/\D/g, '') || undefined })} className="mt-1 h-10 w-full rounded-lg border border-border px-3" />
+            </label>
+            <label className="block text-sm font-bold">Ảnh QR nhận tiền
+              <input type="file" accept={IMAGE_UPLOAD_ACCEPT} disabled={saving || qrUploading} onChange={(event) => { void uploadQr(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} className="mt-1 block max-w-full text-xs font-normal" />
+            </label>
+            {qrUploading && <p role="status" className="text-xs text-muted-foreground">Đang tải ảnh QR…</p>}
+            {qrError && <p role="alert" className="text-xs text-red-700">{qrError}</p>}
+            {form.qr_image_url && <div className="flex items-center gap-2">
+              <ProofImageButton imageUrl={form.qr_image_url} label="Xem ảnh QR" title="QR nhận tạm ứng" />
+              <button type="button" disabled={saving || qrUploading} onClick={() => onChange({ qr_image_url: undefined })} className="text-xs font-bold text-red-700">Bỏ ảnh</button>
+            </div>}
+          </div>}
           <label className="block text-sm font-bold">Ghi chú<textarea value={form.note} onChange={(event) => onChange({ note: event.target.value })} rows={3} maxLength={1000} className="mt-1 w-full resize-none rounded-lg border border-border p-3" /></label>
+          {form.staff_member_id && form.advance_date && <div role="status" className="flex items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2.5 text-sm font-bold text-blue-800">
+            {summaryLoading ? <Loader2 size={17} className="animate-spin" /> : <Banknote size={17} />}
+            {summaryLoading ? 'Đang tính tổng tạm ứng…' : monthlySummary ? `Đã tạm ứng tháng ${formatMonth(monthlySummary.month)}: ${formatMoney(monthlySummary.total_amount)} (${monthlySummary.advance_count} lần)` : 'Chưa lấy được tổng tạm ứng.'}
+          </div>}
           {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</p>}
         </div>
         <div className="flex justify-end gap-2 border-t border-border p-4">
-          <button type="button" onClick={onClose} disabled={saving} className="h-10 rounded-lg border border-border px-4 font-bold">Hủy</button>
-          <button type="button" onClick={onSubmit} disabled={saving || staffLoading || !staff.length} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 font-bold text-white disabled:opacity-60">
+          <button type="button" onClick={onClose} disabled={saving || qrUploading} className="h-10 rounded-lg border border-border px-4 font-bold">Hủy</button>
+          <button type="button" onClick={onSubmit} disabled={saving || qrUploading || staffLoading || !staff.length} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 font-bold text-white disabled:opacity-60">
             {saving ? <Loader2 size={15} className="animate-spin" /> : <ReceiptText size={15} />}{editing ? 'Lưu thay đổi' : 'Gửi đề nghị'}
           </button>
         </div>

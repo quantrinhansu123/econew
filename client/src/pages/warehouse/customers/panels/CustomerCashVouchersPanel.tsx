@@ -182,10 +182,10 @@ export default function CustomerCashVouchersPanel({
         <div className="space-y-4">
           {grouped.map(([key, group]) => {
             const dayThu = group.items
-              .filter((v) => String(v.voucher_type).toLowerCase() === 'thu')
+              .filter((v) => String(v.voucher_type).toLowerCase() === 'thu' && v.source_type !== 'CUSTOMER_OFFSET')
               .reduce((sum, v) => sum + Number(v.amount || 0), 0);
             const dayChi = group.items
-              .filter((v) => String(v.voucher_type).toLowerCase() === 'chi')
+              .filter((v) => String(v.voucher_type).toLowerCase() === 'chi' && v.source_type !== 'CUSTOMER_OFFSET')
               .reduce((sum, v) => sum + Number(v.amount || 0), 0);
 
             return (
@@ -201,9 +201,12 @@ export default function CustomerCashVouchersPanel({
                   {group.items.map((voucher) => {
                     const isThu = String(voucher.voucher_type).toLowerCase() === 'thu';
                     const isCodOffset = voucher.source_type === 'COD_COLLECTION';
+                    const isBillOffset = voucher.source_type === 'CUSTOMER_OFFSET';
                     const isCustomerPayout = voucher.source_type === 'CUSTOMER_PAYOUT';
                     const isOpeningDebt = voucher.source_type === 'OPENING_DEBT';
-                    const voucherLabel = isCodOffset
+                    const voucherLabel = isBillOffset
+                      ? isThu ? 'Nhận đối trừ' : 'Chuyển đối trừ'
+                      : isCodOffset
                       ? 'Phiếu thu COD'
                       : isCustomerPayout
                         ? 'Chi trả khách'
@@ -220,7 +223,7 @@ export default function CustomerCashVouchersPanel({
                               <span
                                 className={clsx(
                                   'rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase',
-                                  isCodOffset
+                                  isCodOffset || isBillOffset
                                     ? 'bg-blue-100 text-blue-800'
                                     : isCustomerPayout
                                       ? 'bg-amber-100 text-amber-800'

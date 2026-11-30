@@ -1,5 +1,10 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+
+export class DeliveryRunQuantityDto {
+  @Matches(/^(waybill|split):\d+$/) task_key: string;
+  @IsInt() @Min(1) @Max(2147483647) package_count: number;
+}
 
 export class CreateDeliveryRunDto {
   @IsIn(['INTERNAL', 'PARTNER']) assignment_type: 'INTERNAL' | 'PARTNER';
@@ -11,10 +16,12 @@ export class CreateDeliveryRunDto {
   @IsDateString() planned_departure_at: string;
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999_999_999_999) freight?: number;
   @IsOptional() @IsArray() @ArrayMaxSize(100) @Matches(/^(waybill|split):\d+$/, { each: true }) task_keys?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => DeliveryRunQuantityDto) quantities?: DeliveryRunQuantityDto[];
 }
 
 export class DeliveryRunTasksDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @Matches(/^(waybill|split):\d+$/, { each: true }) task_keys: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => DeliveryRunQuantityDto) quantities?: DeliveryRunQuantityDto[];
 }
 
 export const DELIVERY_EXPENSE_LABELS = { FREIGHT: 'Cước xe đối tác', FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác' };

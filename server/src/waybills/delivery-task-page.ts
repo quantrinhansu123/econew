@@ -1,4 +1,5 @@
 import { TripStatus } from '../common/enums';
+import { HCM_LOCAL_SPLIT_LABEL } from '../delivery-runs/hcm-ready-tasks';
 import { WaybillSplitLoadStatus } from './dto/waybill-split-load-status.enum';
 import { WaybillStatus } from './dto/waybill.enums';
 
@@ -38,11 +39,13 @@ export function buildDeliveryTaskPageQuery(
     active_splits AS (
       SELECT split.id, split.waybill_id, split.loading_position, split.load_status,
         COALESCE(split.delivery_dispatch <> 'null'::jsonb, false) AS has_dispatch,
-        trip.status AS trip_status
+        COALESCE(trip.status::text, '${TripStatus.ARRIVED}') AS trip_status
       FROM scoped_waybills waybill
       JOIN waybill_splits split ON split.waybill_id = waybill.id
-      JOIN trips trip ON trip.id = split.trip_id
-      WHERE trip.status = ANY(${activeTrips})
+      LEFT JOIN trips trip ON trip.id = split.trip_id
+      WHERE (trip.status::text = ANY(${activeTrips}) OR (split.trip_id IS NULL AND split.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}' AND split.load_status IN (
+        '${WaybillSplitLoadStatus.ARRIVED}', '${WaybillSplitLoadStatus.OUT_FOR_DELIVERY}',
+        '${WaybillSplitLoadStatus.DELIVERED}', '${WaybillSplitLoadStatus.RETURNED}')))
         ${includeFinished ? '' : `AND split.load_status NOT IN ('${WaybillSplitLoadStatus.DELIVERED}', '${WaybillSplitLoadStatus.RETURNED}')`}
     ),
     tasks AS (

@@ -18,6 +18,7 @@ interface SourceDetails {
     allocation?: number;
   }[];
   missing: boolean;
+  qr_image_url?: string;
 }
 
 export default function PaymentRequestSourceDialog({ item, onClose }: { item: PaymentRequestItem; onClose: () => void }) {
@@ -68,6 +69,10 @@ export default function PaymentRequestSourceDialog({ item, onClose }: { item: Pa
             ))}
           </dl>
           {source.missing && <p className="text-amber-700">Một số thông tin từ chứng từ gốc hiện không còn khả dụng.</p>}
+          {source.qr_image_url && <div>
+            <p className="mb-2 font-bold">QR nhận tiền tạm ứng</p>
+            <img src={source.qr_image_url} alt="Mã QR nhận tiền tạm ứng" className="max-h-64 max-w-full rounded border border-border object-contain" />
+          </div>}
           {source.trips.length > 0 && <div className="overflow-x-auto rounded-xl border border-border">
             <table aria-label="Chuyến xe liên quan" className="w-full text-left">
               <thead className="bg-slate-50 text-xs text-muted-foreground">

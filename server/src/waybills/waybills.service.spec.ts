@@ -2367,6 +2367,25 @@ describe('WaybillsService', () => {
     expect(tripsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ status: TripStatus.COMPLETED }));
   });
 
+  it('reports delivery of an HCM-only split while the remaining packages stay at the hub', async () => {
+    const waybill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB, package_count: 5 });
+    const loaded = { id: '11', waybill_id: '1', trip_id: null, carrier_label: 'Giao hàng HCM',
+      package_count: 2, load_status: WaybillSplitLoadStatus.OUT_FOR_DELIVERY };
+    const remaining = { ...loaded, id: '12', package_count: 3, load_status: WaybillSplitLoadStatus.ARRIVED };
+    waybillsRepository.findOne.mockResolvedValue(waybill);
+    splitsRepository.find.mockResolvedValueOnce([loaded]).mockResolvedValueOnce([loaded, remaining]);
+
+    const result = await service.updateStatus('1', {
+      status: WaybillStatus.DELIVERED, split_id: '11', delivery_photo_url: 'https://example.test/proof.jpg',
+    }, manager);
+
+    expect(result).toMatchObject({ current_state: WaybillStatus.DELIVERED, split_id: '11', trip_id: null });
+    expect(loaded.load_status).toBe(WaybillSplitLoadStatus.DELIVERED);
+    expect(remaining.load_status).toBe(WaybillSplitLoadStatus.ARRIVED);
+    expect(waybill.current_state).toBe(WaybillStatus.AT_DEST_HUB);
+    expect(tripsRepository.findOne).not.toHaveBeenCalled();
+  });
+
   it('updateStatus cho phép giao đơn đã nằm trong bảng kê và tự hoàn tất chuyến', async () => {
     const split = {
       id: 's1', waybill_id: '1', trip_id: 't1', package_count: 1,
@@ -2764,6 +2783,50 @@ describe('WaybillsService', () => {
       expect.objectContaining({ id: '92', customer_payment_status: CustomerPaymentStatus.PAID }),
     ]);
     expect(result.updated_waybill_ids).toEqual(['76', '92']);
+  });
+
+  it('uses collected surplus across bills and records only the actual cash in the fund', async () => {
+    const debt = makeWaybill({ id: '1', waybill_code: 'DEBT', ma_kh: 'KH', freight_amount: '11100000' });
+    const cod = makeWaybill({ id: '2', waybill_code: 'COD', ma_kh: 'KH', freight_amount: '1800000' });
+    const manual = makeWaybill({ id: '3', waybill_code: 'MANUAL', ma_kh: 'KH', freight_amount: '1000000' });
+    waybillsRepository.find.mockResolvedValue([debt, cod, manual]);
+    dataSource.query.mockImplementation(async (sql: string) => sql.includes('FROM customers') ? [{ id: '8' }] : []);
+    cashVouchersRepository.find.mockResolvedValue([
+      { waybill_id: '2', voucher_type: 'Thu', amount: '6714000', fund_id: 'fund-1', source_type: 'COD_COLLECTION' },
+      { waybill_id: '3', voucher_type: 'Thu', amount: '2276000', fund_id: 'fund-1', source_type: 'MANUAL' },
+    ]);
+
+    const result = await service.createBulkCashPayment({
+      items: [{ waybill_id: '1', waybill_code: 'DEBT', amount: 11_100_000, expected_remaining: 11_100_000 }],
+      credit_waybill_ids: ['2', '3'], customer_code: 'KH', fund_id: 'fund-1', expected_cash_amount: 4_910_000,
+    }, manager);
+
+    expect(result.items).toEqual([
+      expect.objectContaining({ waybill_id: '1', amount: '4910000', source_type: 'MANUAL', fund_id: 'fund-1' }),
+      expect.objectContaining({ waybill_id: '1', amount: '6190000', voucher_type: 'Thu', source_type: 'CUSTOMER_OFFSET', fund_id: null }),
+      expect.objectContaining({ waybill_id: '2', amount: '4914000', voucher_type: 'Chi', source_type: 'CUSTOMER_OFFSET', fund_id: null }),
+      expect.objectContaining({ waybill_id: '3', amount: '1276000', voucher_type: 'Chi', source_type: 'CUSTOMER_OFFSET', fund_id: null }),
+    ]);
+    expect(debt).toMatchObject({ customer_payment_status: CustomerPaymentStatus.PAID });
+  });
+
+  it('rejects a retry of a partial zero-cash settlement after the debt changes', async () => {
+    const debt = makeWaybill({ id: '1', waybill_code: 'DEBT', ma_kh: 'KH', freight_amount: '500' });
+    const credit = makeWaybill({ id: '2', waybill_code: 'COD', ma_kh: 'KH', freight_amount: '100' });
+    waybillsRepository.find.mockResolvedValue([debt, credit]);
+    dataSource.query.mockImplementation(async (sql: string) => sql.includes('FROM customers') ? [{ id: '8' }] : []);
+    const receipts = [{ waybill_id: '2', voucher_type: 'Thu', amount: '400', fund_id: 'fund-1' }];
+    cashVouchersRepository.find.mockResolvedValue(receipts);
+    const payment = {
+      items: [{ waybill_id: '1', waybill_code: 'DEBT', amount: 100, expected_remaining: 500 }],
+      credit_waybill_ids: ['2'], customer_code: 'KH', expected_cash_amount: 0,
+    };
+    const result = await service.createBulkCashPayment(payment, manager);
+    expect(cashFundsRepository.findOne).not.toHaveBeenCalled();
+    expect(result.items).toHaveLength(2);
+    cashVouchersRepository.find.mockResolvedValue([...receipts, ...result.items]);
+    await expect(service.createBulkCashPayment(payment, manager)).rejects.toThrow(ConflictException);
+    expect(cashVouchersRepository.save).toHaveBeenCalledTimes(1);
   });
 
   it('cho phép phân giao chặng cuối không chọn tuyến và biển kiểm soát', async () => {

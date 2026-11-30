@@ -296,20 +296,20 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
   const collectableBills = useMemo(() => statementData.bills.map((item) => {
     const freight = getBillFreight(item);
     const paid = resolvePaidForBill(item, statementData.paidMaps);
-    return { item, remaining: Math.max(0, freight - paid) };
-  }).filter(({ remaining }) => remaining > 0), [statementData]);
-  const selectedCollectBills = useMemo(() => collectableBills.filter(({ item }) => (
-    collectWaybillIds.includes(String(item.id))
+    return { item, paid, remaining: Math.round((freight - paid) * 100) / 100 };
+  }), [statementData]);
+  const selectedCollectBills = useMemo(() => collectableBills.filter(({ item, remaining }) => (
+    remaining > 0 && collectWaybillIds.includes(String(item.id))
   )), [collectWaybillIds, collectableBills]);
-  const collectTotal = selectedCollectBills.reduce((sum, { item }) => (
+  const selectedCredits = collectableBills.filter(({ item, remaining }) => remaining < 0 && collectWaybillIds.includes(String(item.id)));
+  const selectedBillDebt = selectedCollectBills.reduce((sum, { item }) => (
     sum + parseAmountInput(collectAmounts[String(item.id)] || '')
-  ), 0) + (collectOpeningDebt ? parseAmountInput(collectOpeningDebtAmount) : 0);
+  ), 0);
+  const collectOffset = Math.min(selectedBillDebt, selectedCredits.reduce((sum, { remaining }) => sum - remaining, 0));
+  const collectTotal = Math.round((selectedBillDebt - collectOffset + (collectOpeningDebt ? parseAmountInput(collectOpeningDebtAmount) : 0)) * 100) / 100;
   const collectSelectionCount = selectedCollectBills.length + (collectOpeningDebt ? 1 : 0);
-  const creditBills = useMemo(() => statementData.bills.map((item) => {
-    const freight = getBillFreight(item);
-    const paid = resolvePaidForBill(item, statementData.paidMaps);
-    return { item, credit: Math.max(0, paid - freight) };
-  }).filter(({ credit }) => credit > 0), [statementData]);
+  const creditBills = useMemo(() => collectableBills.filter(({ remaining }) => remaining < 0)
+    .map(({ item, remaining }) => ({ item, credit: -remaining })), [collectableBills]);
 
   useEffect(() => {
     const needsInventory = activeTab === 'don-hang' || activeTab === 'bill' || activeTab === 'thanh-toan';
@@ -437,7 +437,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
 
   const openCollectDialog = () => {
     if (financeDisabled) return;
-    setCollectWaybillIds([]);
+    setCollectWaybillIds(creditBills.map(({ item }) => String(item.id)));
     setCollectAmounts({});
     setCollectOpeningDebt(false);
     setCollectOpeningDebtAmount('');
@@ -450,8 +450,9 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
   };
 
   const selectAllCollectBills = () => {
-    setCollectWaybillIds(collectableBills.map(({ item }) => String(item.id)));
+    setCollectWaybillIds(collectableBills.filter(({ remaining }) => remaining !== 0).map(({ item }) => String(item.id)));
     setCollectAmounts((current) => collectableBills.reduce<Record<string, string>>((amounts, { item, remaining }) => {
+      if (remaining <= 0) return amounts;
       const id = String(item.id);
       amounts[id] = current[id] || formatAmountInputFromNumber(remaining);
       return amounts;
@@ -468,7 +469,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
     setCollectWaybillIds((current) => (
       isSelected ? current.filter((value) => value !== id) : [...current, id]
     ));
-    if (!isSelected) {
+    if (!isSelected && remaining > 0) {
       setCollectAmounts((current) => ({
         ...current,
         [id]: current[id] || formatAmountInputFromNumber(remaining),
@@ -487,7 +488,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
       setCollectError('Chọn ít nhất một bill hoặc công nợ tồn cũ cần thanh toán.');
       return;
     }
-    if (!collectFundId) {
+    if (!collectFundId && (collectMode === 'amount' || collectTotal > 0)) {
       setCollectError('Vui lòng chọn sổ quỹ nhận tiền.');
       return;
     }
@@ -540,14 +541,18 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
       } else await apiRequest('/waybills/cash-vouchers/bulk-payment', {
         method: 'POST',
         body: {
-          items: paymentItems.map(({ item, amount }) => ({
+          items: paymentItems.map(({ item, amount, remaining }) => ({
             waybill_id: String(item.id),
             waybill_code: item.waybill_code || item.code || String(item.id),
             amount,
+            expected_remaining: remaining,
           })),
           customer_code: maKh,
           opening_debt_amount: openingDebtAmount || undefined,
-          fund_id: collectFundId,
+          expected_opening_debt: openingDebtAmount > 0 ? Math.round(statementData.openingDebtRemaining * 100) / 100 : undefined,
+          credit_waybill_ids: selectedBillDebt > 0 ? selectedCredits.map(({ item }) => String(item.id)) : [],
+          expected_cash_amount: collectTotal,
+          fund_id: collectTotal > 0 ? collectFundId : undefined,
           note: collectNote.trim() || `Thanh toán khách hàng ${maKh || customer?.name || ''}`.trim(),
         },
       });
@@ -884,7 +889,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
                       <span>{statementData.totalDebt < 0 ? 'ECO cần trả khách' : 'Còn phải thu'}: {printMoney(Math.abs(statementData.totalDebt))}</span>
                     </div>}
                 {(billFilters.fromDate || billFilters.toDate || billFilters.billCode || billFilters.paymentType) && <button type="button" onClick={() => handleBillFiltersChange({ fromDate: '', toDate: '', billCode: '', paymentType: '' })} className="mt-3 text-[12px] font-bold text-red-500 hover:underline">× Xóa bộ lọc bill</button>}
-                <p className="mt-2 text-[12px] text-muted-foreground">In, thanh toán theo bill và chi trả theo các bill trong kỳ này. Chế độ nhập số tiền khác trừ công nợ toàn bộ mã KH. COD đối trừ theo từng bill.{(billScope || billFilters.fromDate || billFilters.toDate) ? ' Công nợ tồn cũ không tính vào kỳ đã chọn.' : ''}</p>
+                <p className="mt-2 text-[12px] text-muted-foreground">In, thanh toán và đối trừ theo các bill trong kỳ này. Chế độ nhập số tiền khác trừ công nợ toàn bộ mã KH.{(billScope || billFilters.fromDate || billFilters.toDate) ? ' Công nợ tồn cũ không tính vào kỳ đã chọn.' : ''}</p>
               </Panel>
             )}
             {canViewCashVouchers ? (
@@ -1012,7 +1017,9 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
                       {voucher.source_type === 'OPENING_DEBT' ? 'Công nợ tồn cũ' : voucher.waybill_code || voucher.waybill_id || '—'}
                     </td>
                     <td className="border border-slate-300 px-2 py-2">
-                      {voucher.source_type === 'COD_COLLECTION'
+                      {voucher.source_type === 'CUSTOMER_OFFSET'
+                        ? voucher.voucher_type === 'Thu' ? 'Nhận đối trừ' : 'Chuyển đối trừ'
+                        : voucher.source_type === 'COD_COLLECTION'
                         ? 'Phiếu thu COD'
                         : voucher.source_type === 'CUSTOMER_PAYOUT'
                           ? 'Chi trả khách'
@@ -1193,7 +1200,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
                       )}
                     </div>
                   )}
-                  {collectableBills.length ? collectableBills.map(({ item, remaining }) => {
+                  {collectableBills.length ? collectableBills.map(({ item, paid, remaining }) => {
                     const id = String(item.id);
                     const checked = collectWaybillIds.includes(id);
                     const billDate = formatDate(item.sent_date || item.received_at || item.created_at);
@@ -1209,6 +1216,7 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={remaining === 0 || collectSubmitting}
                             onChange={() => toggleCollectBill(id, remaining)}
                             className="mt-0.5 h-4 w-4 rounded border-border text-emerald-600 focus:ring-emerald-300"
                           />
@@ -1217,11 +1225,12 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
                               {item.waybill_code || item.code || `#${item.id}`}
                             </span>
                             <span className="mt-0.5 block text-[11px] font-medium text-muted-foreground">
-                              Ngày bill: {billDate} · Còn lại: {formatMoney(remaining)}
+                              Ngày bill: {billDate} · {remaining > 0 ? `Còn lại: ${formatMoney(remaining)}` : remaining < 0 ? `Dư đã thu: ${formatMoney(-remaining)}` : paid > 0 ? `Đã thanh toán: ${formatMoney(paid)}` : 'Không còn phải thu'}
+                              {remaining > 0 && paid > 0 && ` · Đã thu: ${formatMoney(paid)}`}
                             </span>
                           </span>
                         </label>
-                        {checked && (
+                        {checked && remaining > 0 && (
                           <label className="mt-2 block border-t border-emerald-200 pt-2">
                             <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-emerald-800">
                               Số tiền thanh toán
@@ -1252,14 +1261,14 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
 
               <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[12px] font-bold text-emerald-800">{collectSelectionCount} khoản đã chọn</span>
+                  <span className="text-[12px] font-bold text-emerald-800">Thực thu vào quỹ</span>
                   <span className="text-[16px] font-black text-emerald-800">{formatMoney(collectTotal)}</span>
                 </div>
-                <p className="mt-1 text-[11px] font-medium text-emerald-700">Mỗi khoản được ghi đúng số tiền thanh toán đã nhập.</p>
+                {collectOffset > 0 && <p className="mt-1 text-[11px] font-medium text-emerald-700">Cước bill đã chọn {formatMoney(selectedBillDebt)} · Trừ dư đã thu {formatMoney(collectOffset)}</p>}
               </div>
 
               </>}
-              <CashFundSelect value={collectFundId} onChange={(value) => { setCollectFundId(value); setCollectError(''); }} className="mb-3" />
+              {(collectMode === 'amount' || collectTotal > 0) && <CashFundSelect value={collectFundId} onChange={(value) => { setCollectFundId(value); setCollectError(''); }} className="mb-3" />}
 
               <label className="mb-3 block">
                 <span className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Ghi chú</span>
@@ -1277,12 +1286,12 @@ export default function CustomerDetailDialog({ customer, loading, initialTab = '
 
               <button
                 type="button"
-                disabled={collectSubmitting || inventoryLoading || (collectMode === 'bills' ? collectSelectionCount === 0 || collectTotal <= 0 : collectAccountDebt === null || parseAmountInput(collectCustomAmount) <= 0)}
+                disabled={collectSubmitting || inventoryLoading || (collectMode === 'bills' ? collectSelectionCount === 0 || !(collectOffset > 0 || collectTotal > 0) : collectAccountDebt === null || parseAmountInput(collectCustomAmount) <= 0)}
                 onClick={() => void submitCollectVoucher()}
                 className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-[13px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
                 {collectSubmitting ? <Loader2 className="animate-spin" size={16} /> : <Receipt size={16} />}
-                Thanh toán {collectMode === 'bills' ? `${collectSelectionCount} khoản · ` : ''}{formatMoney(collectMode === 'amount' ? parseAmountInput(collectCustomAmount) : collectTotal)}
+                {collectMode === 'bills' && collectOffset > 0 && collectTotal === 0 ? 'Xác nhận đối trừ' : `Thu ${formatMoney(collectMode === 'amount' ? parseAmountInput(collectCustomAmount) : collectTotal)}`}
               </button>
             </div>
           </div>

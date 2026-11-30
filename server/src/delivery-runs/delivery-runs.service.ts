@@ -5,8 +5,8 @@ import { getAssignedHubIds } from '../common/user-hub-scope';
 import { submitPaymentProposal } from '../finance/payment-proposal';
 import type { UserEntity } from '../users/user.entity';
 import { WaybillsService } from '../waybills/waybills.service';
-import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type ProposeDeliveryRunExpenseDto } from './delivery-runs.dto';
-import { findHcmReadyTasks, type RunTask } from './hcm-ready-tasks';
+import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto } from './delivery-runs.dto';
+import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type RunTask } from './hcm-ready-tasks';
 
 interface DeliveryRun {
   id: string;
@@ -61,11 +61,18 @@ export class DeliveryRunsService {
     return { trucks, drivers, vendors };
   }
 
+  async open(user: UserEntity) {
+    const hub = await this.hub(this.source.manager, user);
+    return this.source.query(`SELECT id, license_plate, driver_name FROM delivery_runs
+      WHERE hub_id = $1 AND departed_at IS NULL ORDER BY planned_departure_at DESC, id DESC`, [hub]);
+  }
+
   async detail(id: string, user: UserEntity) {
     const hub = await this.hub(this.source.manager, user);
     const run = await this.getRun(this.source.manager, id, hub);
     const [tasks, expenses] = await Promise.all([
       this.source.query(`SELECT a.id, a.task_key, a.waybill_id, a.package_count, a.handed_over_at, w.waybill_code,
+        COALESCE(s.package_count, GREATEST(COALESCE(w.package_count, 1), 1)) AS available_packages,
         w.receiver_name, w.receiver_phone, w.receiver_address, COALESCE(s.load_status, w.current_state::text) AS delivery_status
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id
@@ -77,6 +84,7 @@ export class DeliveryRunsService {
   }
 
   create(dto: CreateDeliveryRunDto, user: UserEntity) {
+    if (dto.quantities?.length && !dto.task_keys?.length) throw new BadRequestException('Chọn dòng hàng trước khi nhập số kiện');
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const internal = dto.assignment_type === 'INTERNAL';
@@ -100,17 +108,17 @@ export class DeliveryRunsService {
       if (dto.freight) {
         await manager.query(`INSERT INTO delivery_run_expenses (run_id, kind, amount) VALUES ($1, 'FREIGHT', $2)`, [run.id, dto.freight]);
       }
-      if (dto.task_keys?.length) await this.loadTasks(manager, hub, run.id, dto.task_keys);
+      if (dto.task_keys?.length) await this.loadTasks(manager, hub, run.id, dto.task_keys, dto.quantities);
       return run as { id: string };
     });
   }
 
-  load(id: string, keys: string[], user: UserEntity) {
+  load(id: string, keys: string[], user: UserEntity, quantities?: DeliveryRunQuantityDto[]) {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
       if (run.departed_at) throw new ConflictException('Chuyến đã bàn giao');
-      return this.loadTasks(manager, hub, id, keys);
+      return this.loadTasks(manager, hub, id, keys, quantities);
     });
   }
 
@@ -134,10 +142,16 @@ export class DeliveryRunsService {
       await this.lockTasks(manager, loaded);
       const ready = await findHcmReadyTasks(manager, hub, loaded.map((task) => task.task_key), id);
       const byKey = new Map(ready.map((task) => [task.task_key, task]));
-      if (ready.length !== loaded.length || loaded.some((task) => byKey.get(task.task_key)?.package_count !== task.package_count)) {
+      if (ready.length !== loaded.length || loaded.some((task) => (byKey.get(task.task_key)?.package_count ?? 0) < task.package_count)) {
         throw new ConflictException('Có vận đơn thay đổi sau khi xếp xe. Gỡ và xếp lại vận đơn trước khi bàn giao');
       }
-      const awaitingDelivery = ready.filter((task) => task.delivery_status !== 'DELIVERED');
+      const awaitingDelivery: RunTask[] = [];
+      for (const task of loaded) {
+        const source = byKey.get(task.task_key)!;
+        const prepared = task.package_count < source.package_count
+          ? await this.splitRunTask(manager, id, source, task.package_count, user.id) : source;
+        if (prepared.delivery_status !== 'DELIVERED') awaitingDelivery.push(prepared);
+      }
       if (awaitingDelivery.length) await this.waybills.handoverDeliveryRun(manager, awaitingDelivery, run, user);
       await manager.query('UPDATE delivery_run_tasks SET handed_over_at = now() WHERE run_id = $1 AND released_at IS NULL', [id]);
       await manager.query('UPDATE delivery_runs SET departed_at = now() WHERE id = $1', [id]);
@@ -193,18 +207,59 @@ export class DeliveryRunsService {
     return run;
   }
 
-  private async loadTasks(manager: EntityManager, hub: string, runId: string, keys: string[]) {
+  private async loadTasks(manager: EntityManager, hub: string, runId: string, keys: string[], quantities: DeliveryRunQuantityDto[] = []) {
     const requested = [...new Set(keys)];
+    const counts = new Map(quantities.map(({ task_key, package_count }) => [task_key, package_count]));
+    if (counts.size !== quantities.length || [...counts.keys()].some((key) => !requested.includes(key))) {
+      throw new BadRequestException('Số kiện phải thuộc dòng đã chọn');
+    }
     const candidates = await findHcmReadyTasks(manager, hub, requested, runId);
     if (candidates.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
     await this.lockTasks(manager, candidates);
     const tasks = await findHcmReadyTasks(manager, hub, requested, runId);
     if (tasks.length !== requested.length) throw new ConflictException('Có vận đơn chưa sẵn sàng hoặc đã xếp lên chuyến khác');
+    for (const task of tasks) {
+      const count = counts.get(task.task_key);
+      if (count == null) continue;
+      if (!Number.isInteger(count) || count < 1 || count > task.package_count) {
+        throw new BadRequestException(`Số kiện của ${task.task_key} phải từ 1 đến ${task.package_count}`);
+      }
+      task.package_count = count;
+    }
     await manager.query(`INSERT INTO delivery_run_tasks (run_id, task_key, waybill_id, split_id, trip_id, package_count)
       SELECT $1, t.task_key, t.waybill_id, t.split_id, t.trip_id, t.package_count
       FROM jsonb_to_recordset($2::jsonb) AS t(task_key text, waybill_id bigint, split_id bigint, trip_id bigint, package_count int)
       ON CONFLICT (task_key) WHERE released_at IS NULL AND handed_over_at IS NULL DO NOTHING`, [runId, JSON.stringify(tasks)]);
+    if (counts.size) {
+      await manager.query(`UPDATE delivery_run_tasks a SET package_count = input.package_count
+        FROM jsonb_to_recordset($2::jsonb) AS input(task_key text, package_count int)
+        WHERE a.run_id = $1 AND a.task_key = input.task_key AND a.released_at IS NULL AND a.handed_over_at IS NULL`, [runId, JSON.stringify(quantities)]);
+    }
     return { loaded: tasks.length };
+  }
+
+  private async splitRunTask(manager: EntityManager, runId: string, task: RunTask, actual: number, userId: string): Promise<RunTask> {
+    const remaining = task.package_count - actual;
+    if (task.split_id) {
+      await manager.query(`INSERT INTO waybill_splits
+        (waybill_id, trip_id, truck_id, package_count, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, created_by)
+        SELECT waybill_id, trip_id, truck_id, $2, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, $3
+        FROM waybill_splits WHERE id = $1`, [task.split_id, remaining, userId]);
+      await manager.query('UPDATE waybill_splits SET package_count = $2, updated_at = now() WHERE id = $1', [task.split_id, actual]);
+      return { ...task, package_count: actual };
+    }
+    const status = task.delivery_status === 'DELIVERED' ? 'DELIVERED' : 'ARRIVED';
+    const [split] = await manager.query(`WITH loaded AS (
+      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label)
+      VALUES ($1, $2, $4, $5, $6) RETURNING id
+    ), remaining AS (
+      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label)
+      VALUES ($1, $3, $4, $5, $6)
+    ) SELECT id FROM loaded`, [task.waybill_id, actual, remaining, status, userId, HCM_LOCAL_SPLIT_LABEL]);
+    const taskKey = `split:${split.id}`;
+    await manager.query(`UPDATE delivery_run_tasks SET split_id = $3, task_key = $4
+      WHERE run_id = $1 AND task_key = $2 AND released_at IS NULL`, [runId, task.task_key, split.id, taskKey]);
+    return { ...task, package_count: actual, split_id: split.id, task_key: taskKey };
   }
 
   private async lockTasks(manager: EntityManager, tasks: RunTask[]) {

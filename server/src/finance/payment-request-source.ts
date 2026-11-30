@@ -32,6 +32,7 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
   const fields: SourceField[] = [];
   let trips: SourceTrip[] = [];
   let missing = false;
+  let qrImageUrl: string | undefined;
   const field = (label: string, value?: string | null) => { if (value) fields.push({ label, value }); };
 
   switch (request.source_type) {
@@ -82,6 +83,8 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
       const [staff] = await manager.query('SELECT employee_code, full_name, department FROM staff_members WHERE id = $1', [sourceId(data.staff_member_id) ?? ref]);
       field('Nhân sự', staff ? [staff.employee_code, staff.full_name].filter(Boolean).join(' · ') : null);
       field('Bộ phận', staff?.department);
+      field('Số tài khoản nhận tạm ứng', typeof data.bank_account_number === 'string' ? data.bank_account_number : null);
+      if (typeof data.qr_image_url === 'string' && data.qr_image_url.startsWith('https://')) qrImageUrl = data.qr_image_url;
       field('Khoản tạm ứng đã ghi', request.source_result_id && `#${request.source_result_id}`);
       missing = !staff;
       break;
@@ -103,5 +106,5 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
       throw new NotFoundException('Phiếu chưa có chứng từ nguồn');
   }
 
-  return { source: request.source, fields, trips, missing };
+  return { source: request.source, fields, trips, missing, qr_image_url: qrImageUrl };
 }

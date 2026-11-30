@@ -69,8 +69,13 @@ export function computeVoucherMeta(vouchers: WaybillCashVoucher[]): CashVoucherM
   let totalChi = 0;
   let codOffset = 0;
   let customerPayout = 0;
+  let offsetNet = 0;
   for (const voucher of vouchers) {
     const amount = Number(voucher.amount) || 0;
+    if (voucher.source_type === 'CUSTOMER_OFFSET') {
+      offsetNet += String(voucher.voucher_type).toLowerCase() === 'thu' ? amount : -amount;
+      continue;
+    }
     if (String(voucher.voucher_type).toLowerCase() === 'thu') {
       totalThu += amount;
       if (voucher.source_type === 'COD_COLLECTION') codOffset += amount;
@@ -87,7 +92,7 @@ export function computeVoucherMeta(vouchers: WaybillCashVoucher[]): CashVoucherM
     manual_thu: totalThu - codOffset,
     cod_offset: codOffset,
     customer_payout: customerPayout,
-    net: totalThu - totalChi,
+    net: totalThu - totalChi + offsetNet,
   };
 }
 

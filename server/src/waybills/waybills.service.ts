@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, EntityManager, In, IsNull, Not, Repository, SelectQueryBuilder } from 'typeorm';
+import { Brackets, DataSource, EntityManager, In, IsNull, Not, Repository, SelectQueryBuilder, type FindOptionsWhere } from 'typeorm';
 import { CashFundEntity } from '../finance/cash-fund.entity';
 import { HubEntity } from '../hubs/hub.entity';
 import { CustomerPaymentStatus, PaymentType, TripStatus } from '../common/enums';
@@ -38,6 +38,7 @@ import { WaybillCashVoucherEntity } from './waybill-cash-voucher.entity';
 import { BulkStackOntoTruckDto } from './dto/bulk-stack-onto-truck.dto';
 import { BulkUpdateCustomerPaymentStatusDto } from './dto/bulk-update-customer-payment-status.dto';
 import { resolveCustomerPaymentStatus } from './customer-payment-status';
+import { allocateBillOffsets } from './customer-payment-allocation';
 import { SaveWaybillSplitsDto } from './dto/save-waybill-splits.dto';
 import { QueryLoadPlanningBoardDto } from './dto/query-load-planning-board.dto';
 import { UpdateSplitLoadStatusDto } from './dto/update-split-load-status.dto';
@@ -56,7 +57,7 @@ import { CustomerEntity } from '../customers/customer.entity';
 import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
-import { findHcmReadyTasks } from '../delivery-runs/hcm-ready-tasks';
+import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL } from '../delivery-runs/hcm-ready-tasks';
 
 type WaybillRecord = WaybillEntity & Record<string, any>;
 type WaybillAuditValue = string | number | boolean | null;
@@ -610,7 +611,8 @@ export class WaybillsService {
         else if (rows.length || dto.trip_id) throw new BadRequestException('Chọn đúng dòng hàng trong chuyến để lưu điều phối');
       }
       const trip = split?.trip_id ? await manager.getRepository(TripEntity).findOne({ where: { id: split.trip_id } }) : null;
-      if (split && (!trip || ![TripStatus.IN_TRANSIT, TripStatus.ARRIVED, TripStatus.COMPLETED].includes(trip.status))) {
+      const localDelivery = split?.trip_id == null && split?.carrier_label === HCM_LOCAL_SPLIT_LABEL;
+      if (split && !localDelivery && (!trip || ![TripStatus.IN_TRANSIT, TripStatus.ARRIVED, TripStatus.COMPLETED].includes(trip.status))) {
         throw new BadRequestException('Chỉ lập kế hoạch khi xe đang chạy hoặc hàng đã đến HUB');
       }
       const status = this.deliveryTaskState(waybill, split, trip?.status);
@@ -1947,6 +1949,7 @@ export class WaybillsService {
 
   async createBulkCashPayment(dto: CreateBulkWaybillPaymentDto, currentUser: UserEntity) {
     const paymentItems = dto.items ?? [];
+    const creditIds = dto.credit_waybill_ids ?? [];
     const openingDebtAmount = Number(dto.opening_debt_amount) || 0;
     if (!paymentItems.length && openingDebtAmount <= 0) {
       throw new BadRequestException('Chọn ít nhất một bill hoặc công nợ tồn cũ để thanh toán');
@@ -1954,18 +1957,21 @@ export class WaybillsService {
     if (openingDebtAmount > 0 && !dto.customer_code?.trim()) {
       throw new BadRequestException('Thiếu mã khách hàng khi thanh toán công nợ tồn cũ');
     }
-    const waybillIds = paymentItems.map((item) => String(item.waybill_id));
+    const waybillIds = [...paymentItems.map((item) => String(item.waybill_id)), ...creditIds];
     if (new Set(waybillIds).size !== waybillIds.length) {
       throw new BadRequestException('Mỗi bill chỉ được chọn một lần trong một lượt thanh toán');
+    }
+    if (creditIds.length && (!dto.customer_code?.trim() || dto.expected_cash_amount == null)) {
+      throw new BadRequestException('Cần mã khách hàng và số thực thu để đối trừ');
     }
 
     return this.dataSource.transaction(async (manager) => {
       const cashVouchersRepository = manager.getRepository(WaybillCashVoucherEntity);
       const waybillsRepository = manager.getRepository(WaybillEntity);
       const customersRepository = manager.getRepository(CustomerEntity);
-      const fund = await this.findActiveCashFund(manager, dto.fund_id, currentUser);
-      if (openingDebtAmount > 0) {
-        await manager.query('SELECT id FROM customers WHERE UPPER(TRIM(code)) = UPPER(TRIM($1)) AND deleted_at IS NULL FOR UPDATE', [dto.customer_code]);
+      if (openingDebtAmount > 0 || creditIds.length) {
+        const accounts = await manager.query('SELECT id FROM customers WHERE UPPER(TRIM(code)) = UPPER(TRIM($1)) AND deleted_at IS NULL FOR UPDATE', [dto.customer_code]);
+        if (creditIds.length && !accounts.length) throw new NotFoundException('Không tìm thấy mã khách hàng để đối trừ');
       }
       await manager.query('SELECT id FROM waybills WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [waybillIds]);
       const waybills = await waybillsRepository.find({
@@ -1993,7 +1999,37 @@ export class WaybillsService {
         return totals;
       }, new Map());
 
-      const records = paymentItems.map((item) => {
+      if (creditIds.length) {
+        const code = dto.customer_code!.trim().toUpperCase();
+        for (const waybill of waybills) {
+          this.assertWaybillAccess(waybill, currentUser);
+          if ((waybill.ma_kh?.trim() || parseNoteField(waybill.note, 'ma_kh') || '').trim().toUpperCase() !== code) {
+            throw new BadRequestException('Các bill đối trừ phải cùng mã khách hàng');
+          }
+        }
+      }
+      const creditBalances = creditIds.map((id) => {
+        const bill = waybillById.get(id)!;
+        const balance = Math.round(((paidByWaybillId.get(id) ?? 0) - (Number(bill.freight_amount ?? bill.cost_amount) || 0)) * 100) / 100;
+        if (balance <= 0) throw new ConflictException(`Số dư bill ${bill.waybill_code} đã thay đổi. Tải lại để đối trừ.`);
+        return balance;
+      });
+      const offset = allocateBillOffsets(paymentItems.map((item) => item.amount), creditBalances);
+      const actualCash = Math.round((offset.cash + openingDebtAmount) * 100) / 100;
+      if (dto.expected_cash_amount != null && actualCash !== dto.expected_cash_amount) {
+        throw new ConflictException('Số tiền thực thu đã thay đổi. Tải lại công nợ trước khi thanh toán.');
+      }
+      if (actualCash > 0 && !dto.fund_id) throw new BadRequestException('Vui lòng chọn sổ quỹ nhận tiền');
+      const fund = actualCash > 0 ? await this.findActiveCashFund(manager, dto.fund_id!, currentUser) : null;
+      const record = (bill: WaybillRecord, amount: number, voucherType: 'Thu' | 'Chi', sourceType: 'MANUAL' | 'CUSTOMER_OFFSET') =>
+        cashVouchersRepository.create({
+          waybill_id: String(bill.id), waybill_code: bill.waybill_code,
+          voucher_type: voucherType, source_type: sourceType, amount: String(amount),
+          fund_id: sourceType === 'MANUAL' && fund ? String(fund.id) : null,
+          note: dto.note?.trim() || null, image_url: null,
+          created_by_id: currentUser.id, created_by_name: currentUser.full_name?.trim() || currentUser.username,
+        });
+      const records = paymentItems.flatMap((item, index) => {
         const waybill = waybillById.get(String(item.waybill_id));
         if (!waybill) throw new NotFoundException(`Bill ${item.waybill_code} không tồn tại`);
         this.assertWaybillAccess(waybill, currentUser);
@@ -2005,7 +2041,10 @@ export class WaybillsService {
 
         const totalDue = Number(waybill.freight_amount ?? waybill.cost_amount ?? 0) || 0;
         const paidBefore = paidByWaybillId.get(String(waybill.id)) ?? 0;
-        const remainingBefore = Math.max(0, totalDue - paidBefore);
+        const remainingBefore = Math.max(0, Math.round((totalDue - paidBefore) * 100) / 100);
+        if (item.expected_remaining != null && item.expected_remaining !== remainingBefore) {
+          throw new ConflictException(`Dư nợ bill ${waybill.waybill_code} đã thay đổi. Tải lại trước khi thanh toán.`);
+        }
         if (totalDue <= 0 || item.amount > remainingBefore) {
           throw new BadRequestException(
             totalDue <= 0
@@ -2014,20 +2053,19 @@ export class WaybillsService {
           );
         }
         paidByWaybillId.set(String(waybill.id), paidBefore + item.amount);
-        fundPaidByWaybillId.set(String(waybill.id), (fundPaidByWaybillId.get(String(waybill.id)) ?? 0) + item.amount);
-
-        return cashVouchersRepository.create({
-          waybill_id: String(waybill.id),
-          waybill_code: waybill.waybill_code,
-          voucher_type: 'Thu',
-          source_type: 'MANUAL',
-          amount: String(item.amount),
-          fund_id: String(fund.id),
-          note: dto.note?.trim() || null,
-          image_url: null,
-          created_by_id: currentUser.id,
-          created_by_name: currentUser.full_name?.trim() || currentUser.username,
-        });
+        const applied = offset.applied[index];
+        const cash = Math.round((item.amount - applied) * 100) / 100;
+        fundPaidByWaybillId.set(String(waybill.id), (fundPaidByWaybillId.get(String(waybill.id)) ?? 0) + cash);
+        return [
+          ...(cash > 0 ? [record(waybill, cash, 'Thu', 'MANUAL')] : []),
+          ...(applied > 0 ? [record(waybill, applied, 'Thu', 'CUSTOMER_OFFSET')] : []),
+        ];
+      });
+      creditIds.forEach((id, index) => {
+        const used = offset.used[index];
+        if (used <= 0) return;
+        paidByWaybillId.set(id, paidByWaybillId.get(id)! - used);
+        records.push(record(waybillById.get(id)!, used, 'Chi', 'CUSTOMER_OFFSET'));
       });
 
       if (openingDebtAmount > 0) {
@@ -2047,8 +2085,11 @@ export class WaybillsService {
           .getRawOne<{ total: string }>();
         const openingDebtRemaining = Math.max(
           0,
-          (Number(customer.opening_debt) || 0) - (Number(openingPaidRaw?.total) || 0),
+          Math.round(((Number(customer.opening_debt) || 0) - (Number(openingPaidRaw?.total) || 0)) * 100) / 100,
         );
+        if (dto.expected_opening_debt != null && dto.expected_opening_debt !== openingDebtRemaining) {
+          throw new ConflictException('Công nợ tồn cũ đã thay đổi. Tải lại trước khi thanh toán.');
+        }
         if (openingDebtAmount > openingDebtRemaining) {
           throw new BadRequestException(
             `Số tiền vượt quá công nợ tồn cũ còn lại ${openingDebtRemaining.toLocaleString('vi-VN')} đ`,
@@ -2063,7 +2104,7 @@ export class WaybillsService {
           voucher_type: 'Thu',
           source_type: 'OPENING_DEBT',
           amount: String(openingDebtAmount),
-          fund_id: String(fund.id),
+          fund_id: String(fund!.id),
           note: dto.note?.trim() || null,
           image_url: null,
           created_by_id: currentUser.id,
@@ -2083,7 +2124,7 @@ export class WaybillsService {
         let changed = nextStatus !== (waybill.customer_payment_status ?? null);
         if (changed) waybill.customer_payment_status = nextStatus;
         const collectAmount = this.getCollectOnDeliveryAmount(waybill);
-        if (collectAmount > 0 && !waybill.cod_reconciled_at && (fundPaidByWaybillId.get(String(waybill.id)) ?? 0) >= collectAmount) {
+        if (fund && collectAmount > 0 && !waybill.cod_reconciled_at && (fundPaidByWaybillId.get(String(waybill.id)) ?? 0) >= collectAmount) {
           waybill.cod_reconciled_at = new Date();
           waybill.cod_reconciled_by = currentUser.id;
           waybill.cod_fund_id = String(fund.id);
@@ -2179,14 +2220,20 @@ export class WaybillsService {
     const totalsQb = qb.clone();
     const totalsRaw = await totalsQb
       .select('voucher.voucher_type', 'voucher_type')
+      .addSelect('voucher.source_type', 'source_type')
       .addSelect('COALESCE(SUM(voucher.amount), 0)', 'sum_amount')
-      .groupBy('voucher.voucher_type')
-      .getRawMany<{ voucher_type: string; sum_amount: string }>();
+      .groupBy('voucher.voucher_type, voucher.source_type')
+      .getRawMany<{ voucher_type: string; source_type: string; sum_amount: string }>();
 
     let totalThu = 0;
     let totalChi = 0;
+    let offsetNet = 0;
     for (const row of totalsRaw) {
       const amount = Number(row.sum_amount) || 0;
+      if (row.source_type === 'CUSTOMER_OFFSET') {
+        offsetNet += String(row.voucher_type).toLowerCase() === 'thu' ? amount : -amount;
+        continue;
+      }
       if (String(row.voucher_type).toLowerCase() === 'thu') totalThu += amount;
       else if (String(row.voucher_type).toLowerCase() === 'chi') totalChi += amount;
     }
@@ -2205,7 +2252,7 @@ export class WaybillsService {
         limit,
         total_thu: totalThu,
         total_chi: totalChi,
-        net: totalThu - totalChi,
+        net: totalThu - totalChi + offsetNet,
       },
     };
   }
@@ -2225,6 +2272,9 @@ export class WaybillsService {
     });
     const totalPackages = this.resolveTotalPackages((waybillWithOrder ?? waybill) as WaybillRecord);
     const existingRows = await this.splitsRepository.find({ where: { waybill_id: id } });
+    if (existingRows.some((row) => row.trip_id == null && row.carrier_label === HCM_LOCAL_SPLIT_LABEL)) {
+      throw new ConflictException('Vận đơn đã chia kiện giao HCM. Quản lý kiện tại Chuyến giao HCM.');
+    }
     const existingById = new Map(existingRows.map((row) => [String(row.id), row]));
     const normalizedLines = dto.splits.map((line) => ({
       ...line,
@@ -3562,14 +3612,15 @@ export class WaybillsService {
     auditBefore: WaybillAuditSnapshot,
     deferredVendors?: Set<string>,
   ): Promise<WaybillRecord | null> {
-    if (!dto.trip_id) return null;
+    if (!dto.trip_id && !dto.split_id) return null;
     if (![WaybillStatus.OUT_FOR_DELIVERY, WaybillStatus.DELIVERED, WaybillStatus.RETURNED].includes(dto.status)) {
       return null;
     }
 
     const splitWhere = {
       waybill_id: String(waybill.id),
-      trip_id: String(dto.trip_id),
+      trip_id: dto.trip_id ? String(dto.trip_id) : IsNull(),
+      ...(!dto.trip_id ? { carrier_label: HCM_LOCAL_SPLIT_LABEL } : {}),
       ...(dto.split_id ? { id: String(dto.split_id) } : {}),
     };
     const splits = await this.splitsRepository.find({ where: splitWhere as any });
@@ -3578,8 +3629,10 @@ export class WaybillsService {
       return null;
     }
 
-    const trip = await this.tripsRepository.findOne({ where: { id: String(dto.trip_id) } });
-    if (!trip || trip.status !== TripStatus.ARRIVED) {
+    const trip = dto.trip_id ? await this.tripsRepository.findOne({ where: { id: String(dto.trip_id) } }) : null;
+    if (dto.trip_id ? trip?.status !== TripStatus.ARRIVED
+      : splits.some((split) => ![WaybillSplitLoadStatus.ARRIVED, WaybillSplitLoadStatus.OUT_FOR_DELIVERY,
+        WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(split.load_status))) {
       throw new BadRequestException('Delivery can only be updated after the trip arrives');
     }
     if (dto.status === WaybillStatus.DELIVERED && !dto.delivery_photo_url && !waybill.delivery_photo_url) {
@@ -3643,14 +3696,14 @@ export class WaybillsService {
         trip_id: { old_value: dto.trip_id || null, new_value: dto.trip_id || null },
       },
     );
-    if (dto.status === WaybillStatus.DELIVERED) {
+    if (dto.status === WaybillStatus.DELIVERED && dto.trip_id) {
       await this.completeTripWhenAllDelivered(String(dto.trip_id));
     }
     return {
       ...saved,
       current_state: dto.status,
       status: dto.status,
-      trip_id: String(dto.trip_id),
+      trip_id: dto.trip_id ? String(dto.trip_id) : null,
       split_id: splits[0].id,
     } as unknown as WaybillRecord;
   }
@@ -3686,11 +3739,13 @@ export class WaybillsService {
 
   private async markTripAllocationDelivered(waybillId: string, requestedTripId?: string): Promise<void> {
     const tripIds = await this.resolveDeliveryTripIds(waybillId, requestedTripId);
-    if (!tripIds.length) return;
-
-    const splits = await this.splitsRepository.find({
-      where: { waybill_id: waybillId, trip_id: In(tripIds) } as any,
+    const tripSplits: FindOptionsWhere<WaybillSplitEntity>[] = tripIds.length ? [{ waybill_id: waybillId, trip_id: In(tripIds) }] : [];
+    if (!requestedTripId) tripSplits.push({
+      waybill_id: waybillId, trip_id: IsNull(), carrier_label: HCM_LOCAL_SPLIT_LABEL,
     });
+    if (!tripSplits.length) return;
+    const splits = (await this.splitsRepository.find({ where: tripSplits })).filter((split) =>
+      split.trip_id != null || [WaybillSplitLoadStatus.ARRIVED, WaybillSplitLoadStatus.OUT_FOR_DELIVERY].includes(split.load_status));
     splits.forEach((split) => { split.load_status = WaybillSplitLoadStatus.DELIVERED; });
     if (splits.length) await this.splitsRepository.save(splits);
 

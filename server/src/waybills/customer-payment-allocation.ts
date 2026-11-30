@@ -22,6 +22,16 @@ export function allocateCustomerPayment(amount: number, balances: number[]): num
   return allocated.map((value) => Number(value) / scale);
 }
 
+export function allocateBillOffsets(debts: number[], credits: number[]) {
+  const sum = (values: number[]) => Math.round(values.reduce((total, value) => total + value, 0) * 100) / 100;
+  const offset = Math.min(sum(debts), sum(credits));
+  return {
+    cash: sum(debts) - offset,
+    applied: offset > 0 ? allocateCustomerPayment(offset, debts) : debts.map(() => 0),
+    used: offset > 0 ? allocateCustomerPayment(offset, credits) : credits.map(() => 0),
+  };
+}
+
 /** Called inside the journal transaction. Allocations affect debt, the journal affects cash. */
 export async function syncCustomerReceipt(
   manager: EntityManager,

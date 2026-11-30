@@ -29,6 +29,10 @@ export class DeliveryRunsController {
     return this.runs.list(user, page);
   }
 
+  @Get('open')
+  @RequireRoles(...loading)
+  open(@CurrentUser() user: UserEntity) { return this.runs.open(user); }
+
   @Get('options')
   @RequireRoles(...dispatch)
   options(@CurrentUser() user: UserEntity) { return this.runs.options(user); }
@@ -43,7 +47,7 @@ export class DeliveryRunsController {
 
   @Post(':id/tasks')
   @RequireRoles(...loading)
-  load(@Param('id') id: string, @Body() dto: DeliveryRunTasksDto, @CurrentUser() user: UserEntity) { return this.runs.load(id, dto.task_keys, user); }
+  load(@Param('id') id: string, @Body() dto: DeliveryRunTasksDto, @CurrentUser() user: UserEntity) { return this.runs.load(id, dto.task_keys, user, dto.quantities); }
 
   @Patch(':id/tasks/release')
   @RequireRoles(...loading)

@@ -31,7 +31,7 @@ export class WaybillCashVoucherEntity {
   amount: string;
 
   @Column({ type: 'varchar', length: 32, default: 'MANUAL' })
-  source_type: 'MANUAL' | 'COD_COLLECTION' | 'CUSTOMER_PAYOUT' | 'OPENING_DEBT';
+  source_type: 'MANUAL' | 'COD_COLLECTION' | 'CUSTOMER_PAYOUT' | 'OPENING_DEBT' | 'CUSTOMER_OFFSET';
 
   @Column({ type: 'bigint', nullable: true })
   fund_id: string | null;
