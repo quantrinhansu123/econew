@@ -2386,6 +2386,49 @@ describe('WaybillsService', () => {
     expect(tripsRepository.findOne).not.toHaveBeenCalled();
   });
 
+  it('returns a released HCM split to the hub without clearing a sibling delivery', async () => {
+    const waybill = makeWaybill({ current_state: WaybillStatus.OUT_FOR_DELIVERY, status: WaybillStatus.OUT_FOR_DELIVERY });
+    const first = { id: '11', waybill_id: '1', trip_id: '2', load_status: WaybillSplitLoadStatus.OUT_FOR_DELIVERY, delivery_dispatch: null };
+    const sibling = { ...first, id: '12' };
+    waybillsRepository.findOne.mockResolvedValue(waybill);
+    splitsRepository.findOne.mockResolvedValue(first);
+    splitsRepository.find.mockResolvedValue([sibling]);
+
+    await dataSource.transaction((tx: any) => service.releaseDeliveryRunTasks(tx, [{ task_key: 'split:11', waybill_id: '1', split_id: '11' }], manager));
+
+    expect(first.load_status).toBe(WaybillSplitLoadStatus.ARRIVED);
+    expect(sibling.load_status).toBe(WaybillSplitLoadStatus.OUT_FOR_DELIVERY);
+    expect(waybill.current_state).toBe(WaybillStatus.AT_DEST_HUB);
+    expect(changeLogsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'HCM_RUN_TASK_RELEASED' }));
+  });
+
+  it('records the failed report reason for the exact HCM split', async () => {
+    const waybill = makeWaybill({ current_state: WaybillStatus.OUT_FOR_DELIVERY, status: WaybillStatus.OUT_FOR_DELIVERY, package_count: 5 });
+    const split = { id: '11', waybill_id: '1', trip_id: null, package_count: 2, load_status: WaybillSplitLoadStatus.OUT_FOR_DELIVERY };
+    waybillsRepository.findOne.mockResolvedValue(waybill);
+    splitsRepository.find.mockResolvedValue([split]);
+
+    await service.updateStatus('1', { status: WaybillStatus.RETURNED, split_id: '11', failure_reason: 'Khách hẹn nhận lại' }, manager);
+
+    expect(changeLogsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELIVERY_FAILED', changes: expect.objectContaining({
+      split_ids: { old_value: null, new_value: ['11'] },
+      failure_reason: { old_value: null, new_value: 'Khách hẹn nhận lại' },
+    }) }));
+  });
+
+  it.each([WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED])('keeps the %s report when releasing a row from an HCM run', async (status) => {
+    const waybill = makeWaybill({ delivery_photo_url: 'proof.jpg', last_delivery_failure_reason: 'Khách hẹn nhận lại' });
+    const split = { id: '11', waybill_id: '1', load_status: status };
+    waybillsRepository.findOne.mockResolvedValue(waybill);
+    splitsRepository.findOne.mockResolvedValue(split);
+
+    await dataSource.transaction((tx: any) => service.releaseDeliveryRunTasks(tx, [{ task_key: 'split:11', waybill_id: '1', split_id: '11' }], manager));
+
+    expect(splitsRepository.save).not.toHaveBeenCalled();
+    expect(waybillsRepository.save).not.toHaveBeenCalled();
+    expect(changeLogsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'HCM_RUN_TASK_RELEASED' }));
+  });
+
   it('updateStatus cho phép giao đơn đã nằm trong bảng kê và tự hoàn tất chuyến', async () => {
     const split = {
       id: 's1', waybill_id: '1', trip_id: 't1', package_count: 1,

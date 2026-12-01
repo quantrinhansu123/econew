@@ -5,7 +5,7 @@ import { getAssignedHubIds } from '../common/user-hub-scope';
 import { submitPaymentProposal } from '../finance/payment-proposal';
 import type { UserEntity } from '../users/user.entity';
 import { WaybillsService } from '../waybills/waybills.service';
-import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto } from './delivery-runs.dto';
+import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto, type UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type RunTask } from './hcm-ready-tasks';
 
 interface DeliveryRun {
@@ -73,14 +73,60 @@ export class DeliveryRunsService {
     const [tasks, expenses] = await Promise.all([
       this.source.query(`SELECT a.id, a.task_key, a.waybill_id, a.package_count, a.handed_over_at, w.waybill_code,
         COALESCE(s.package_count, GREATEST(COALESCE(w.package_count, 1), 1)) AS available_packages,
-        w.receiver_name, w.receiver_phone, w.receiver_address, COALESCE(s.load_status, w.current_state::text) AS delivery_status
+        w.receiver_name, w.receiver_phone, w.receiver_address,
+        CASE WHEN a.task_key LIKE 'split:%' THEN s.load_status ELSE w.current_state::text END AS delivery_status,
+        CASE WHEN s.load_status = 'RETURNED' THEN failure.reason
+             WHEN a.task_key NOT LIKE 'split:%' AND w.current_state = 'RETURNED' THEN w.last_delivery_failure_reason END AS delivery_failure_reason
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(log.changes #>> '{failure_reason,new_value}', log.changes #>> '{last_delivery_failure_reason,new_value}') AS reason
+          FROM waybill_change_logs log
+          WHERE s.load_status = 'RETURNED' AND log.waybill_id = w.id AND log.action = 'DELIVERY_FAILED'
+            AND (log.changes #> '{split_ids,new_value}' ? s.id::text OR (
+              NOT (log.changes ? 'split_ids')
+              AND log.changes #>> '{split_status,new_value}' = 'RETURNED'
+              AND (log.changes #>> '{trip_id,new_value}') IS NOT DISTINCT FROM s.trip_id::text
+              AND NOT EXISTS (SELECT 1 FROM waybill_splits other
+                WHERE other.waybill_id = s.waybill_id AND other.id <> s.id
+                  AND other.trip_id IS NOT DISTINCT FROM s.trip_id AND other.load_status = 'RETURNED')
+            ))
+          ORDER BY log.created_at DESC, log.id DESC LIMIT 1
+        ) failure ON true
         WHERE a.run_id = $1 AND a.released_at IS NULL ORDER BY a.id`, [id]),
       this.canSeeCosts(user) ? this.source.query(`SELECT e.*, pr.request_code, pr.status AS proposal_status, pr.rejected_reason
         FROM delivery_run_expenses e LEFT JOIN payment_requests pr ON pr.id = e.payment_request_id WHERE e.run_id = $1 ORDER BY e.id`, [id]) : [],
     ]);
     return { ...run, tasks, expenses };
+  }
+
+  update(id: string, dto: UpdateDeliveryRunDto, user: UserEntity) {
+    return this.source.transaction(async (manager) => {
+      const hub = await this.hub(manager, user);
+      const run = await this.getRun(manager, id, hub, true);
+      if (dto.freight != null) {
+        if (!this.canSeeCosts(user)) throw new ForbiddenException('Cần quyền xem chi phí chuyến');
+        await this.updateFreight(manager, run.id, dto.freight);
+      }
+      if (dto.driver_name !== undefined || dto.driver_id !== undefined) {
+        const driverName = dto.driver_name?.trim() ?? run.driver_name;
+        if (!driverName) throw new BadRequestException('Vui lòng nhập tên tài xế');
+        const driverId = dto.driver_id === undefined ? run.driver_id : dto.driver_id;
+        if (driverId && (run.assignment_type !== 'INTERNAL' || driverId !== run.driver_id)) {
+          const [driver] = await manager.query('SELECT id FROM users WHERE id = $1 AND is_active AND (role_mask & $2) <> 0', [driverId, Roles.DRIVER]);
+          if (!driver || run.assignment_type !== 'INTERNAL') throw new BadRequestException('Tài xế nội bộ không hợp lệ');
+        }
+        if (driverName !== run.driver_name || driverId !== run.driver_id) {
+          if (run.departed_at) {
+            const tasks = await this.assignedTasks(manager, id);
+            await this.lockTasks(manager, tasks);
+            await this.waybills.updateDeliveryRunDriver(manager, tasks, { id: driverId, name: driverName }, user);
+          }
+          await manager.query('UPDATE delivery_runs SET driver_name = $2, driver_id = $3 WHERE id = $1', [id, driverName, driverId]);
+        }
+      }
+      return { id };
+    });
   }
 
   create(dto: CreateDeliveryRunDto, user: UserEntity) {
@@ -117,8 +163,14 @@ export class DeliveryRunsService {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
-      if (run.departed_at) throw new ConflictException('Chuyến đã bàn giao');
-      return this.loadTasks(manager, hub, id, keys, quantities);
+      if (!run.departed_at) return this.loadTasks(manager, hub, id, keys, quantities);
+      this.assertDispatchAccess(user);
+      const alreadyAssigned = new Set((await this.assignedTasks(manager, id, keys)).map((task) => task.task_key));
+      const newKeys = keys.filter((key) => !alreadyAssigned.has(key));
+      if (!newKeys.length) return { loaded: 0 };
+      const result = await this.loadTasks(manager, hub, id, newKeys, quantities?.filter((row) => !alreadyAssigned.has(row.task_key)));
+      await this.handoverTasks(manager, hub, run, await this.assignedTasks(manager, id, newKeys), user);
+      return result;
     });
   }
 
@@ -126,7 +178,12 @@ export class DeliveryRunsService {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
-      if (run.departed_at) throw new ConflictException('Chuyến đã bàn giao');
+      if (run.departed_at) {
+        this.assertDispatchAccess(user);
+        const tasks = await this.assignedTasks(manager, id, keys);
+        await this.lockTasks(manager, tasks);
+        await this.waybills.releaseDeliveryRunTasks(manager, tasks, user);
+      }
       await manager.query(`UPDATE delivery_run_tasks SET released_at = now() WHERE run_id = $1 AND task_key = ANY($2::text[]) AND released_at IS NULL`, [id, keys]);
       return { success: true };
     });
@@ -137,26 +194,33 @@ export class DeliveryRunsService {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
       if (run.departed_at) return { success: true };
-      const loaded: RunTask[] = await manager.query('SELECT * FROM delivery_run_tasks WHERE run_id = $1 AND released_at IS NULL ORDER BY waybill_id, split_id', [id]);
+      const loaded = await this.assignedTasks(manager, id);
       if (!loaded.length) throw new BadRequestException('Cần xếp vận đơn trước khi bàn giao');
-      await this.lockTasks(manager, loaded);
-      const ready = await findHcmReadyTasks(manager, hub, loaded.map((task) => task.task_key), id);
-      const byKey = new Map(ready.map((task) => [task.task_key, task]));
-      if (ready.length !== loaded.length || loaded.some((task) => (byKey.get(task.task_key)?.package_count ?? 0) < task.package_count)) {
-        throw new ConflictException('Có vận đơn thay đổi sau khi xếp xe. Gỡ và xếp lại vận đơn trước khi bàn giao');
-      }
-      const awaitingDelivery: RunTask[] = [];
-      for (const task of loaded) {
-        const source = byKey.get(task.task_key)!;
-        const prepared = task.package_count < source.package_count
-          ? await this.splitRunTask(manager, id, source, task.package_count, user.id) : source;
-        if (prepared.delivery_status !== 'DELIVERED') awaitingDelivery.push(prepared);
-      }
-      if (awaitingDelivery.length) await this.waybills.handoverDeliveryRun(manager, awaitingDelivery, run, user);
-      await manager.query('UPDATE delivery_run_tasks SET handed_over_at = now() WHERE run_id = $1 AND released_at IS NULL', [id]);
+      await this.handoverTasks(manager, hub, run, loaded, user);
       await manager.query('UPDATE delivery_runs SET departed_at = now() WHERE id = $1', [id]);
       return { success: true };
     });
+  }
+
+  private async handoverTasks(manager: EntityManager, hub: string, run: DeliveryRun, loaded: RunTask[], user: UserEntity) {
+    await this.lockTasks(manager, loaded);
+    const ready = await findHcmReadyTasks(manager, hub, loaded.map((task) => task.task_key), run.id);
+    const byKey = new Map(ready.map((task) => [task.task_key, task]));
+    if (ready.length !== loaded.length || loaded.some((task) => (byKey.get(task.task_key)?.package_count ?? 0) < task.package_count)) {
+      throw new ConflictException('Có vận đơn thay đổi sau khi xếp xe. Gỡ và xếp lại vận đơn trước khi bàn giao');
+    }
+    const awaitingDelivery: RunTask[] = [];
+    const handedOverKeys: string[] = [];
+    for (const task of loaded) {
+      const source = byKey.get(task.task_key)!;
+      const prepared = task.package_count < source.package_count
+        ? await this.splitRunTask(manager, run.id, source, task.package_count, user.id) : source;
+      handedOverKeys.push(prepared.task_key);
+      if (prepared.delivery_status !== 'DELIVERED') awaitingDelivery.push(prepared);
+    }
+    if (awaitingDelivery.length) await this.waybills.handoverDeliveryRun(manager, awaitingDelivery, run, user);
+    await manager.query(`UPDATE delivery_run_tasks SET handed_over_at = now()
+      WHERE run_id = $1 AND task_key = ANY($2::text[]) AND released_at IS NULL AND handed_over_at IS NULL`, [run.id, handedOverKeys]);
   }
 
   addExpense(id: string, dto: CreateDeliveryRunExpenseDto, user: UserEntity) {
@@ -199,6 +263,29 @@ export class DeliveryRunsService {
 
   private canSeeCosts(user: UserEntity) {
     return isManager(user.role_mask) || hasRole(user.role_mask, Roles.ACCOUNTANT) || hasRole(user.role_mask, Roles.TREASURER);
+  }
+
+  private assertDispatchAccess(user: UserEntity) {
+    if (!isManager(user.role_mask) && !hasRole(user.role_mask, Roles.DISPATCHER)) {
+      throw new ForbiddenException('Cần quyền Điều phối hoặc Quản lý để sửa chuyến đã bàn giao');
+    }
+  }
+
+  private assignedTasks(manager: EntityManager, id: string, keys: string[] | null = null): Promise<RunTask[]> {
+    return manager.query(`SELECT * FROM delivery_run_tasks WHERE run_id = $1 AND released_at IS NULL
+      AND ($2::text[] IS NULL OR task_key = ANY($2)) ORDER BY waybill_id, split_id`, [id, keys]);
+  }
+
+  private async updateFreight(manager: EntityManager, id: string, amount: number) {
+    const [expense] = await manager.query(`SELECT id, amount, payment_request_id, journal_entry_id FROM delivery_run_expenses
+      WHERE run_id = $1 AND kind = 'FREIGHT' FOR UPDATE`, [id]);
+    if (Number(expense?.amount ?? 0) === amount) return;
+    if (expense?.payment_request_id || expense?.journal_entry_id) {
+      throw new ConflictException('Cước chuyến đã có đề nghị chi hoặc đã ghi sổ');
+    }
+    if (!expense) await manager.query(`INSERT INTO delivery_run_expenses (run_id, kind, amount) VALUES ($1, 'FREIGHT', $2)`, [id, amount]);
+    else if (amount === 0) await manager.query('DELETE FROM delivery_run_expenses WHERE id = $1', [expense.id]);
+    else await manager.query('UPDATE delivery_run_expenses SET amount = $2 WHERE id = $1', [expense.id, amount]);
   }
 
   private async getRun(manager: EntityManager, id: string, hub: string, lock = false): Promise<DeliveryRun> {
@@ -263,6 +350,7 @@ export class DeliveryRunsService {
   }
 
   private async lockTasks(manager: EntityManager, tasks: RunTask[]) {
+    if (!tasks.length) return;
     await manager.query('SELECT id FROM waybills WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [tasks.map((task) => task.waybill_id)]);
     const splits = tasks.flatMap((task) => task.split_id ? [task.split_id] : []);
     if (splits.length) await manager.query('SELECT id FROM waybill_splits WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [splits]);

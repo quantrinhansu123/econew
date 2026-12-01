@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Loader2, Plus, Printer, RefreshCw, Truck, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Pencil, Plus, Printer, RefreshCw, Truck, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { getStoredAuthUser } from '../lib/authUser';
 import { defaultExpenseCategoryNames, loadExpenseCategoryNames } from '../lib/expenseCategories';
-import { formatAmountInput, formatMoney, parseAmountInput } from '../lib/formatMoney';
+import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmountInput } from '../lib/formatMoney';
 import DeliveryDispatchManifestDialog from './delivery/last-mile/dialogs/DeliveryDispatchManifestDialog';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 
@@ -13,6 +13,7 @@ interface Run {
   assignment_type: 'INTERNAL' | 'PARTNER';
   license_plate: string;
   driver_name: string;
+  driver_id?: string | null;
   vendor_name?: string;
   planned_departure_at: string;
   departed_at?: string;
@@ -32,9 +33,10 @@ interface RunTask {
   receiver_phone?: string;
   receiver_address?: string;
   delivery_status?: string;
+  delivery_failure_reason?: string | null;
 }
 
-const expenseKinds = { FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác', FREIGHT: 'Cước xe đối tác' };
+const expenseKinds = { FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác', FREIGHT: 'Cước chuyến' };
 interface RunExpense {
   id: string;
   kind: keyof typeof expenseKinds;
@@ -42,6 +44,8 @@ interface RunExpense {
   note?: string;
   request_code?: string;
   proposal_status?: string;
+  payment_request_id?: string | null;
+  journal_entry_id?: string | null;
 }
 
 interface RunDetails extends Run { tasks: RunTask[]; expenses: RunExpense[] }
@@ -93,6 +97,7 @@ export default function HcmDeliveryRunsPage() {
   const [loadedCounts, setLoadedCounts] = useState<Record<string, string>>({});
   const [loadedSelection, setLoadedSelection] = useState<string[]>([]);
   const [creating, setCreating] = useState(() => manage && readySelection.length > 0);
+  const [editingRun, setEditingRun] = useState<RunDetails | null>(null);
   const readySection = useRef<HTMLElement>(null);
   const createSection = useRef<HTMLElement>(null);
   const [printing, setPrinting] = useState(false);
@@ -107,11 +112,12 @@ export default function HcmDeliveryRunsPage() {
   const open = useRunData<Pick<Run, 'id' | 'license_plate' | 'driver_name'>[]>(load ? '/delivery-runs/open' : null, revision);
   const selected = useRunData<RunDetails>(runId ? `/delivery-runs/${encodeURIComponent(runId)}` : null, revision);
   const ready = useRunData<Page<RunTask>>(load ? `/delivery-runs/ready?page=${readyPage}&q=${encodeURIComponent(submittedSearch)}&status=${readyStatus}` : null, revision);
-  const options = useRunData<RunOptions>(creating ? '/delivery-runs/options' : null, 0);
-  const run = selected.data;
+  const options = useRunData<RunOptions>(creating || editingRun ? '/delivery-runs/options' : null, 0);
+  const run = selected.data?.id === runId ? selected.data : undefined;
   const openRuns = open.data || [];
-  const addRunId = openRuns.find((item) => item.id === targetRun)?.id
-    || openRuns.find((item) => item.id === runId)?.id || (openRuns.length === 1 ? openRuns[0].id : '');
+  const addableRuns = [...(manage && run?.departed_at ? [run] : []), ...openRuns.filter((item) => !(run?.departed_at && item.id === run.id))];
+  const addRunId = addableRuns.find((item) => item.id === targetRun)?.id
+    || addableRuns.find((item) => item.id === runId)?.id || (addableRuns.length === 1 ? addableRuns[0].id : '');
   useEffect(() => {
     if (!finance) return;
     let current = true;
@@ -123,6 +129,7 @@ export default function HcmDeliveryRunsPage() {
     setLoadedSelection([]);
     setLoadedCounts({});
     setTargetRun(id);
+    setEditingRun(null);
     setExpenseToPropose(null);
     setActionError('');
     setParams(id ? { run: id } : {}, { replace });
@@ -173,7 +180,10 @@ export default function HcmDeliveryRunsPage() {
     },
     release ? 'Đã gỡ hàng khỏi chuyến.' : 'Đã xếp hàng lên chuyến.',
   );
-  const canLoad = Boolean(load && run && !run.departed_at && run.id === runId);
+  const canEditQuantities = Boolean(load && run && !run.departed_at);
+  const canChangeTasks = Boolean(run && (canEditQuantities || manage));
+  const releasableKeys = run?.tasks.filter((task) => !run.departed_at || ['OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED'].includes(task.delivery_status ?? '')).map((task) => task.task_key) ?? [];
+  const selectedReleases = loadedSelection.filter((key) => releasableKeys.includes(key));
   const toggle = (keys: string[], id: string) => keys.includes(id) ? keys.filter((key) => key !== id) : [...keys, id];
   const readyItems = ready.data?.items ?? [];
   const unsavedCounts = run?.tasks.filter((task) => task.task_key in loadedCounts && Number(loadedCounts[task.task_key]) !== task.package_count) || [];
@@ -205,6 +215,15 @@ export default function HcmDeliveryRunsPage() {
   function showReadyTasks() {
     readySection.current?.scrollIntoView({ block: 'start' });
     readySection.current?.querySelector('input')?.focus({ preventScroll: true });
+  }
+
+  function releaseTasks(keys: string[]) {
+    if (!run?.departed_at) { updateTasks(true, keys); return; }
+    setConfirm({
+      title: 'Nhả đơn khỏi chuyến đã bàn giao',
+      message: `Nhả ${keys.length} dòng khỏi bảng kê. Hàng đang giao sẽ về danh sách chờ xếp xe. Kết quả đã báo phát vẫn được giữ.`,
+      confirmLabel: 'Nhả đơn', onConfirm: () => { setConfirm(null); updateTasks(true, keys); },
+    });
   }
 
   return <div className="space-y-3 p-1">
@@ -250,10 +269,11 @@ export default function HcmDeliveryRunsPage() {
       <LoadingNote state={selected} />
       {run && <>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-black">HCM #{run.id} · {run.license_plate} · {run.tasks.reduce((sum, task) => sum + task.package_count, 0)} kiện</h2>
+          <h2 className="font-black">HCM #{run.id} · {run.license_plate} · {run.driver_name} · {run.tasks.reduce((sum, task) => sum + task.package_count, 0)} kiện</h2>
           <div className="flex flex-wrap gap-2">
-            {canLoad && !!loadedSelection.length && <button className={buttonClass} disabled={busy} onClick={() => updateTasks(true, loadedSelection)}>Gỡ {loadedSelection.length} dòng</button>}
-            {canLoad && <button className={buttonClass} onClick={showReadyTasks}>Thêm đơn vào chuyến</button>}
+            {manage && <button className={buttonClass} disabled={busy} onClick={() => setEditingRun(editingRun ? null : run)}><Pencil size={15} /> Sửa chuyến</button>}
+            {canChangeTasks && selectedReleases.length > 0 && <button className={buttonClass} disabled={busy} onClick={() => releaseTasks(selectedReleases)}>Nhả {selectedReleases.length} dòng</button>}
+            {canChangeTasks && <button className={buttonClass} onClick={() => { setTargetRun(run.id); showReadyTasks(); }}><Plus size={15} /> Thêm đơn vào chuyến</button>}
             <button className={buttonClass} disabled={!run.tasks.length} onClick={() => setPrinting(true)}><Printer size={15} /> In bảng kê</button>
             {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0} onClick={() => setConfirm({
               title: 'Bàn giao chuyến xe', message: `Bàn giao ${run.tasks.length} dòng hàng cho ${run.driver_name}?`,
@@ -261,12 +281,18 @@ export default function HcmDeliveryRunsPage() {
             })}><Truck size={15} /> Bàn giao</button>}
           </div>
         </div>
-        <TaskTable tasks={run.tasks} selected={loadedSelection} onToggle={canLoad ? (key) => setLoadedSelection(toggle(loadedSelection, key)) : undefined}
-          onAll={canLoad ? () => setLoadedSelection(loadedSelection.length === run.tasks.length ? [] : run.tasks.map((task) => task.task_key)) : undefined}
-          onAction={canLoad ? (key) => updateTasks(true, [key]) : undefined} actionLabel="Gỡ" busy={busy}
-          quantities={loadedCounts} onQuantity={canLoad ? (key, value) => setLoadedCounts((current) => ({ ...current, [key]: value })) : undefined}
-          onSaveQuantity={canLoad ? saveLoadedQuantity : undefined} />
-        {canLoad && unsavedCounts.length > 0 && <p role="status" className="text-sm text-amber-700">Lưu số kiện đã sửa trước khi bàn giao.</p>}
+        {editingRun?.id === run.id && <EditRunForm run={editingRun} drivers={options.data?.drivers ?? []} canEditFreight={viewCosts} busy={busy}
+          onCancel={() => setEditingRun(null)} onSave={(body) => void mutate(async () => {
+            await apiRequest(`/delivery-runs/${run.id}`, { method: 'PATCH', body });
+            setEditingRun(null);
+          }, 'Đã lưu thông tin chuyến.')} />}
+        <TaskTable tasks={run.tasks} selected={selectedReleases} onToggle={canChangeTasks ? (key) => setLoadedSelection(toggle(loadedSelection, key)) : undefined}
+          onAll={canChangeTasks ? () => setLoadedSelection(selectedReleases.length === releasableKeys.length ? [] : releasableKeys) : undefined}
+          onAction={canChangeTasks ? (key) => releaseTasks([key]) : undefined} actionLabel="Nhả đơn" busy={busy}
+          canActOnTask={(task) => releasableKeys.includes(task.task_key)}
+          quantities={loadedCounts} onQuantity={canEditQuantities ? (key, value) => setLoadedCounts((current) => ({ ...current, [key]: value })) : undefined}
+          onSaveQuantity={canEditQuantities ? saveLoadedQuantity : undefined} />
+        {canEditQuantities && unsavedCounts.length > 0 && <p role="status" className="text-sm text-amber-700">Lưu số kiện đã sửa trước khi bàn giao.</p>}
         {!run.tasks.length && <p className="text-sm text-muted-foreground">Chuyến chưa có hàng.</p>}
         {(viewCosts || manage) && <div className="space-y-3 border-t pt-3">
           <h3 className="text-sm font-black">Chi phí chuyến</h3>
@@ -312,20 +338,21 @@ export default function HcmDeliveryRunsPage() {
           </button></li>)}
         </ul>
         <div className="flex flex-wrap items-center gap-2">
-          {openRuns.length > 0 && <>
+          {addableRuns.length > 0 && <>
             <select aria-label="Chuyến HCM để thêm đơn" className={`${inputClass} w-auto max-w-full`} value={addRunId} disabled={busy} onChange={(event) => setTargetRun(event.target.value)}>
-              <option value="">Chọn chuyến đang xếp xe</option>
-              {openRuns.map((item) => <option key={item.id} value={item.id}>HCM #{item.id} · {item.license_plate} · {item.driver_name}</option>)}
+              <option value="">Chọn chuyến để thêm đơn</option>
+              {addableRuns.map((item) => <option key={item.id} value={item.id}>HCM #{item.id} · {item.license_plate} · {item.driver_name}{run?.id === item.id && run.departed_at ? ' · Đã bàn giao' : ''}</option>)}
             </select>
             <button type="button" className={primaryClass} disabled={busy || !addRunId || readySelection.length > 100}
               onClick={() => updateTasks(false, readySelection)}><Plus size={15} /> Thêm vào chuyến ({readySelection.length})</button>
           </>}
+          {run?.departed_at && addRunId === run.id && <span className="text-xs text-muted-foreground">Đơn đang chờ giao sẽ được bàn giao ngay khi thêm.</span>}
           {manage && <button type="button" className={buttonClass} disabled={busy} onClick={() => {
             setCreating(true);
             requestAnimationFrame(() => createSection.current?.scrollIntoView({ block: 'start' }));
           }}>Về form tạo chuyến</button>}
           <LoadingNote state={open} />
-          {open.data?.length === 0 && <span className="text-xs text-muted-foreground">Chưa có chuyến đang xếp xe.</span>}
+          {open.data?.length === 0 && !addableRuns.length && <span className="text-xs text-muted-foreground">Chưa có chuyến đang xếp xe.</span>}
         </div>
       </div>}
       <LoadingNote state={ready} />
@@ -355,20 +382,21 @@ function Pager({ page, more, change }: { page: number; more: boolean; change: (p
   return <div className="flex items-center justify-end gap-2 px-3 py-2 text-sm"><button className={buttonClass} disabled={page === 1} onClick={() => change(page - 1)}>Trang trước</button><span>Trang {page}</span><button className={buttonClass} disabled={!more} onClick={() => change(page + 1)}>Trang sau</button></div>;
 }
 
-function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, busy, quantities, onQuantity, onSaveQuantity }: {
+function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, busy, quantities, onQuantity, onSaveQuantity, canActOnTask }: {
   tasks: RunTask[]; selected: string[]; onToggle?: (key: string) => void; onAll?: () => void; onAction?: (key: string) => void; actionLabel: string; busy: boolean;
   quantities: Record<string, string>; onQuantity?: (key: string, value: string) => void; onSaveQuantity?: (key: string) => void;
+  canActOnTask?: (task: RunTask) => boolean;
 }) {
   if (!tasks.length) return null;
+  const selectable = canActOnTask ? tasks.filter(canActOnTask) : tasks;
   return <div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm">
     <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>
-      {onToggle && <th className="px-3 py-2"><input type="checkbox" aria-label="Chọn tất cả trên trang" checked={tasks.every((task) => selected.includes(task.task_key))} onChange={onAll} disabled={busy} /></th>}
-      <th className="px-3 py-2">Mã bill</th><th className="px-3 py-2">Người nhận</th><th className="px-3 py-2">Địa chỉ</th><th className="px-3 py-2">Kiện thực xếp</th>{onAction && <th className="px-3 py-2">Thao tác</th>}
+      {onToggle && <th className="px-3 py-2"><input type="checkbox" aria-label="Chọn tất cả trên trang" checked={selectable.length > 0 && selectable.every((task) => selected.includes(task.task_key))} onChange={onAll} disabled={busy || !selectable.length} /></th>}
+      <th className="px-3 py-2">Mã bill</th><th className="px-3 py-2">Người nhận</th><th className="px-3 py-2">Địa chỉ</th><th className="px-3 py-2">Kiện thực xếp</th><th className="px-3 py-2">Trạng thái giao</th>{onAction && <th className="px-3 py-2">Thao tác</th>}
     </tr></thead>
     <tbody className="divide-y">{tasks.map((task) => <tr key={task.task_key}>
-      {onToggle && <td className="px-3 py-2"><input aria-label={`Chọn ${task.waybill_code} (${task.task_key})`} type="checkbox" checked={selected.includes(task.task_key)} disabled={busy} onChange={() => onToggle(task.task_key)} /></td>}
+      {onToggle && <td className="px-3 py-2"><input aria-label={`Chọn ${task.waybill_code} (${task.task_key})`} type="checkbox" checked={selected.includes(task.task_key)} disabled={busy || canActOnTask?.(task) === false} onChange={() => onToggle(task.task_key)} /></td>}
       <td className="px-3 py-2 font-bold">{task.waybill_code}{task.task_key.startsWith('split:') && <span className="block text-xs font-normal text-muted-foreground">Phần kiện #{task.task_key.slice(6)}</span>}
-        {task.delivery_status === 'DELIVERED' && <span className="block text-xs font-semibold text-emerald-700">Đã giao</span>}
       </td>
       <td className="px-3 py-2">{[task.receiver_name, task.receiver_phone].filter(Boolean).join(' · ')}</td><td className="px-3 py-2">{task.receiver_address}</td>
       <td className="px-3 py-2">
@@ -382,9 +410,60 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
             <button type="button" className={buttonClass} disabled={busy} onClick={() => onSaveQuantity(task.task_key)}>Lưu số kiện</button>}
         </div> : task.package_count}
       </td>
-      {onAction && <td className="px-3 py-2"><button className={buttonClass} disabled={busy} onClick={() => onAction(task.task_key)}>{actionLabel}</button></td>}
+      <td className="px-3 py-2"><TaskDeliveryStatus task={task} /></td>
+      {onAction && <td className="px-3 py-2">{canActOnTask?.(task) !== false && <button className={buttonClass} disabled={busy} onClick={() => onAction(task.task_key)}>{actionLabel}</button>}</td>}
     </tr>)}</tbody>
   </table></div>;
+}
+
+function TaskDeliveryStatus({ task }: { task: RunTask }) {
+  if (task.delivery_status === 'DELIVERED') return <span className="font-semibold text-emerald-700">Giao thành công</span>;
+  if (task.delivery_status === 'RETURNED') return <div className="min-w-36 max-w-72 text-red-700">
+    <span className="font-semibold">Giao không thành công</span>
+    <p className="break-words text-xs">{task.delivery_failure_reason || 'Chưa có lý do ghi nhận'}</p>
+  </div>;
+  if (task.delivery_status === 'OUT_FOR_DELIVERY') return <span className="font-semibold text-amber-700">Đang giao</span>;
+  if (task.delivery_status === 'ARRIVED' || task.delivery_status === 'AT_DEST_HUB') return <span>Chờ giao</span>;
+  return <span className="text-muted-foreground">—</span>;
+}
+
+function EditRunForm({ run, drivers, canEditFreight, busy, onCancel, onSave }: {
+  run: RunDetails; drivers: Option[]; canEditFreight: boolean; busy: boolean; onCancel: () => void;
+  onSave: (body: { driver_name?: string; driver_id?: string | null; freight?: number }) => void;
+}) {
+  const freightExpense = run.expenses.find((expense) => expense.kind === 'FREIGHT');
+  const freightLocked = Boolean(freightExpense?.payment_request_id || freightExpense?.journal_entry_id || freightExpense?.request_code);
+  const initialFreight = formatAmountInputFromNumber(freightExpense?.amount ?? 0);
+  const [name, setName] = useState(run.driver_name);
+  const [driverId, setDriverId] = useState(run.driver_id || '');
+  const [freight, setFreight] = useState(initialFreight);
+  const driverChanged = name.trim() !== run.driver_name || driverId !== (run.driver_id || '');
+  const freightChanged = canEditFreight && !freightLocked && freight !== initialFreight
+    && parseAmountInput(freight) !== Number(freightExpense?.amount ?? 0);
+  return <form className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-muted/20 p-3" onSubmit={(event) => {
+    event.preventDefault();
+    onSave({ ...(driverChanged ? { driver_name: name.trim(), driver_id: driverId || null } : {}), ...(freightChanged ? { freight: parseAmountInput(freight) } : {}) });
+  }}>
+    {run.assignment_type === 'INTERNAL' && <label className="text-xs font-bold">Tài xế nội bộ
+      <select className={inputClass} value={driverId} onChange={(event) => {
+        setDriverId(event.target.value);
+        const driver = drivers.find((item) => item.id === event.target.value);
+        if (driver) setName(driver.label);
+      }} disabled={busy}>
+        <option value="">Nhập tên tài xế</option>
+        {driverId && !drivers.some((driver) => driver.id === driverId) && <option value={driverId}>{run.driver_name}</option>}
+        {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.label}</option>)}
+      </select>
+    </label>}
+    <label className="text-xs font-bold">Tên tài xế<input className={inputClass} value={name} required maxLength={255} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
+    {canEditFreight && <label className="text-xs font-bold">Cước chuyến (đ)
+      <input className={inputClass} value={freight} inputMode="numeric" placeholder="0" disabled={busy || freightLocked}
+        onChange={(event) => setFreight(formatAmountInput(event.target.value))} />
+      {freightLocked && <span className="block text-muted-foreground">Đã có đề nghị chi hoặc đã ghi sổ</span>}
+    </label>}
+    <button className={primaryClass} disabled={busy || !name.trim() || (!driverChanged && !freightChanged)}>Lưu chuyến</button>
+    <button type="button" className={buttonClass} onClick={onCancel} disabled={busy}>Hủy</button>
+  </form>;
 }
 
 function CreateRunForm({ options, busy, selectedCount, onSubmit }: { options: RunOptions; busy: boolean; selectedCount: number; onSubmit: (data: Record<string, unknown>) => void }) {

@@ -11,6 +11,8 @@ export interface RunTask {
   delivery_status: 'AT_DEST_HUB' | 'DELIVERED';
 }
 
+export type DeliveryRunTaskRef = Pick<RunTask, 'task_key' | 'waybill_id' | 'split_id'>;
+
 export function findHcmReadyTasks(
   manager: EntityManager, hubId: string, keys: string[] | null, runId: string | null,
   q = '', offset = 0, status = '', waybillIds: string[] | null = null,

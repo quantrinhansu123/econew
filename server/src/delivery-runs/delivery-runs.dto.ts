@@ -24,7 +24,13 @@ export class DeliveryRunTasksDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => DeliveryRunQuantityDto) quantities?: DeliveryRunQuantityDto[];
 }
 
-export const DELIVERY_EXPENSE_LABELS = { FREIGHT: 'Cước xe đối tác', FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác' };
+export class UpdateDeliveryRunDto {
+  @IsOptional() @IsString() @MaxLength(255) driver_name?: string;
+  @IsOptional() @Matches(/^\d+$/) driver_id?: string | null;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999_999_999_999) freight?: number;
+}
+
+export const DELIVERY_EXPENSE_LABELS = { FREIGHT: 'Cước chuyến', FUEL: 'Nhiên liệu', ROAD: 'Vé đường', VETC: 'VETC', OTHER: 'Chi phí khác' };
 
 export class CreateDeliveryRunExpenseDto {
   @IsIn(['FUEL', 'ROAD', 'VETC', 'OTHER']) kind: Exclude<keyof typeof DELIVERY_EXPENSE_LABELS, 'FREIGHT'>;

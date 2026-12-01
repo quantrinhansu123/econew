@@ -57,7 +57,7 @@ import { CustomerEntity } from '../customers/customer.entity';
 import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
-import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL } from '../delivery-runs/hcm-ready-tasks';
+import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type DeliveryRunTaskRef } from '../delivery-runs/hcm-ready-tasks';
 
 type WaybillRecord = WaybillEntity & Record<string, any>;
 type WaybillAuditValue = string | number | boolean | null;
@@ -1195,7 +1195,9 @@ export class WaybillsService {
   }
 
   async updateStatus(id: string, dto: UpdateWaybillStatusDto, currentUser: UserEntity): Promise<WaybillRecord> {
-    if (dto.status !== WaybillStatus.OUT_FOR_DELIVERY) return this.performUpdateStatus(id, dto, currentUser);
+    if (![WaybillStatus.OUT_FOR_DELIVERY, WaybillStatus.DELIVERED, WaybillStatus.RETURNED].includes(dto.status)) {
+      return this.performUpdateStatus(id, dto, currentUser);
+    }
     const vendorIds = new Set<string>();
     const result = await this.dataSource.transaction(async manager => {
       // Use the same lock as plan edits, so a handover cannot overwrite a newer plan.
@@ -1223,6 +1225,85 @@ export class WaybillsService {
     for (const vendorId of vendors) await this.vendorsService.refreshPayableBalance(vendorId, manager);
   }
 
+  async updateDeliveryRunDriver(manager: EntityManager, tasks: DeliveryRunTaskRef[], driver: { id: string | null; name: string }, user: UserEntity) {
+    const service = this.withManager(manager);
+    for (const task of tasks) {
+      const { waybill, split, status } = await service.getDeliveryRunWaybill(task, user);
+      if (status !== 'OUT_FOR_DELIVERY') continue;
+      const previous = split ? split.delivery_dispatch : waybill.delivery_dispatch;
+      if (previous?.kind === 'ASSIGNMENT') {
+        const updated = { ...previous, driver_id: driver.id, driver_name: driver.name, version: previous.version + 1,
+          updated_at: new Date().toISOString(), updated_by_id: user.id, updated_by_name: user.full_name || user.username };
+        if (split) {
+          split.delivery_dispatch = updated;
+          await service.splitsRepository.save(split);
+        } else waybill.delivery_dispatch = updated;
+      }
+      if (!split) {
+        waybill.last_mile_driver_id = driver.id;
+        waybill.last_mile_driver_name = driver.name;
+        waybill.updated_by = user.id;
+        await service.saveWithAudit(waybill, user, 'HCM_RUN_DRIVER_UPDATED');
+      }
+      await service.recordWaybillChange(waybill.id, 'HCM_RUN_DRIVER_UPDATED', user, undefined, undefined, {
+        last_mile_driver_name: { old_value: previous?.driver_name ?? null, new_value: driver.name },
+        split_id: { old_value: task.split_id, new_value: task.split_id },
+      });
+    }
+  }
+
+  async releaseDeliveryRunTasks(manager: EntityManager, tasks: DeliveryRunTaskRef[], user: UserEntity) {
+    const service = this.withManager(manager);
+    const vendors = new Set<string>();
+    for (const task of tasks) {
+      const { waybill, split, status } = await service.getDeliveryRunWaybill(task, user);
+      if (status === 'DELIVERED' || status === 'RETURNED') {
+        await service.recordWaybillChange(waybill.id, 'HCM_RUN_TASK_RELEASED', user, undefined, undefined, {
+          split_id: { old_value: task.split_id, new_value: task.split_id },
+          delivery_status: { old_value: status, new_value: status },
+        });
+        continue;
+      }
+      if (status !== 'OUT_FOR_DELIVERY') {
+        throw new ConflictException(`Trạng thái của bill ${waybill.waybill_code} đã thay đổi. Tải lại chuyến trước khi nhả đơn`);
+      }
+      const before = this.buildAuditSnapshot(waybill);
+      const vendorId = split?.delivery_dispatch?.vendor_id ?? waybill.last_mile_vendor_id;
+      if (vendorId) vendors.add(vendorId);
+      if (split) {
+        split.load_status = WaybillSplitLoadStatus.ARRIVED;
+        split.delivery_dispatch = null;
+        await service.splitsRepository.save(split);
+      }
+      if (!split || service.getStatus(waybill) === WaybillStatus.OUT_FOR_DELIVERY) service.setStatus(waybill, WaybillStatus.AT_DEST_HUB);
+      const retainedAssignments = split ? await service.splitsRepository.find({ where: { waybill_id: waybill.id, load_status: WaybillSplitLoadStatus.OUT_FOR_DELIVERY } }) : [];
+      const remainingAssignment = retainedAssignments.find((item) => item.delivery_dispatch?.kind === 'ASSIGNMENT')?.delivery_dispatch;
+      if (remainingAssignment) {
+        Object.assign(waybill, service.deliveryAssignmentFields(remainingAssignment));
+      } else if (!retainedAssignments.length) {
+        Object.assign(waybill, {
+          delivery_dispatch: null, delivery_assignment_type: null, last_mile_driver_id: null, last_mile_driver_name: null,
+          last_mile_truck_id: null, last_mile_vendor_id: null, last_mile_license_plate: null, last_mile_cost_amount: '0', xe_phat: null,
+        });
+      }
+      waybill.updated_by = user.id;
+      const saved = await service.saveWithAudit(waybill, user, 'HCM_RUN_TASK_RELEASED');
+      await service.recordWaybillChange(waybill.id, 'HCM_RUN_TASK_RELEASED', user, before, saved, {
+        split_id: { old_value: task.split_id, new_value: task.split_id },
+        ...(split ? { split_status: { old_value: status, new_value: WaybillSplitLoadStatus.ARRIVED } } : {}),
+      });
+    }
+    for (const vendorId of vendors) await this.vendorsService.refreshPayableBalance(vendorId, manager);
+  }
+
+  private async getDeliveryRunWaybill(task: DeliveryRunTaskRef, user: UserEntity) {
+    const waybill = await this.findEditable(task.waybill_id, user);
+    if (!task.task_key.startsWith('split:')) return { waybill, split: null, status: this.getStatus(waybill) };
+    const split = task.split_id ? await this.splitsRepository.findOne({ where: { id: task.split_id, waybill_id: waybill.id } }) : null;
+    if (!split) throw new ConflictException(`Phần kiện của bill ${waybill.waybill_code} đã thay đổi`);
+    return { waybill, split, status: split.load_status };
+  }
+
   private withManager(manager: EntityManager) {
     return new WaybillsService(
       manager.getRepository(WaybillEntity), manager.getRepository(WaybillChangeLogEntity), manager.getRepository(HubEntity),
@@ -1248,7 +1329,7 @@ export class WaybillsService {
       if (!this.hasAnyRole(currentUser, [Roles.DISPATCHER, Roles.MANAGER, Roles.DIRECTOR])) {
         throw new ForbiddenException('Chỉ điều phối hoặc quản lý được phân tuyến và phân xe giao');
       }
-      await this.applyLastMileAssignment(waybill, dto, currentUser);
+      await this.applyLastMileAssignment(waybill, dto, currentUser, !deliveryRun);
     }
     const splitDeliveryResult = await this.updateSplitDeliveryStatus(waybill, dto, currentUser, auditBefore, deferredVendors);
     if (splitDeliveryResult) {
@@ -1502,6 +1583,16 @@ export class WaybillsService {
 
   async confirmProofOfDelivery(dto: ProofOfDeliveryDto, currentUser: UserEntity) {
     const waybill = await this.findWaybillByScannedCode(dto.waybill_code, currentUser);
+    return this.dataSource.transaction(async (manager) => {
+      const locked = await manager.getRepository(WaybillEntity).findOne({
+        where: { id: waybill.id, deleted_at: IsNull() }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('Waybill not found');
+      return this.withManager(manager).persistProofOfDelivery(locked as WaybillRecord, dto, currentUser);
+    });
+  }
+
+  private async persistProofOfDelivery(waybill: WaybillRecord, dto: ProofOfDeliveryDto, currentUser: UserEntity) {
     if (this.getStatus(waybill) === WaybillStatus.DELIVERED) {
       return {
         outcome: 'ALREADY_DELIVERED',
@@ -3694,6 +3785,10 @@ export class WaybillsService {
       {
         split_status: { old_value: previousSplitStatus || null, new_value: splitStatus },
         trip_id: { old_value: dto.trip_id || null, new_value: dto.trip_id || null },
+        ...(dto.status === WaybillStatus.RETURNED ? {
+          split_ids: { old_value: null, new_value: splits.map((split) => String(split.id)) },
+          failure_reason: { old_value: null, new_value: dto.failure_reason!.trim() },
+        } : {}),
       },
     );
     if (dto.status === WaybillStatus.DELIVERED && dto.trip_id) {

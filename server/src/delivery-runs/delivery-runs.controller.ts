@@ -5,7 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/roles';
 import type { UserEntity } from '../users/user.entity';
-import { CreateDeliveryRunDto, CreateDeliveryRunExpenseDto, DeliveryRunTasksDto, ProposeDeliveryRunExpenseDto } from './delivery-runs.dto';
+import { CreateDeliveryRunDto, CreateDeliveryRunExpenseDto, DeliveryRunTasksDto, ProposeDeliveryRunExpenseDto, UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { DeliveryRunsService } from './delivery-runs.service';
 
 const dispatch = [Roles.DISPATCHER, Roles.MANAGER, Roles.DIRECTOR];
@@ -44,6 +44,10 @@ export class DeliveryRunsController {
   @Post()
   @RequireRoles(...dispatch)
   create(@Body() dto: CreateDeliveryRunDto, @CurrentUser() user: UserEntity) { return this.runs.create(dto, user); }
+
+  @Patch(':id')
+  @RequireRoles(...dispatch)
+  update(@Param('id') id: string, @Body() dto: UpdateDeliveryRunDto, @CurrentUser() user: UserEntity) { return this.runs.update(id, dto, user); }
 
   @Post(':id/tasks')
   @RequireRoles(...loading)
