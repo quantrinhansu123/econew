@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { DELIVERY_EXPENSE_LABELS } from '../delivery-runs/delivery-runs.dto';
+import type { StaffMemberService } from '../staff-members/staff-member.service';
 import type { PaymentRequestEntity } from './payment-request.entity';
 
 type SourceField = { label: string; value: string };
@@ -25,7 +26,7 @@ function sourceId(value: unknown): string | null {
   return /^[1-9]\d{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null;
 }
 
-export async function readPaymentRequestSource(manager: EntityManager, request: PaymentRequestEntity) {
+export async function readPaymentRequestSource(manager: EntityManager, request: PaymentRequestEntity, salaryAdvances: Pick<StaffMemberService, 'getSalaryAdvanceSummary'>) {
   const data = request.source_data ?? {};
   const ref = sourceId(request.source_ref);
   const vendorId = sourceId(request.vendor_id ?? data.vendor_id);
@@ -33,6 +34,7 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
   let trips: SourceTrip[] = [];
   let missing = false;
   let qrImageUrl: string | undefined;
+  let salaryAdvanceSummary: { month: string; total_amount: number } | undefined;
   const field = (label: string, value?: string | null) => { if (value) fields.push({ label, value }); };
 
   switch (request.source_type) {
@@ -80,12 +82,19 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
       break;
     }
     case 'SALARY_ADVANCE': {
-      const [staff] = await manager.query('SELECT employee_code, full_name, department FROM staff_members WHERE id = $1', [sourceId(data.staff_member_id) ?? ref]);
+      const staffId = sourceId(data.staff_member_id) ?? ref;
+      const [staff] = await manager.query('SELECT employee_code, full_name, department FROM staff_members WHERE id = $1', [staffId]);
       field('Nhân sự', staff ? [staff.employee_code, staff.full_name].filter(Boolean).join(' · ') : null);
       field('Bộ phận', staff?.department);
       field('Số tài khoản nhận tạm ứng', typeof data.bank_account_number === 'string' ? data.bank_account_number : null);
       if (typeof data.qr_image_url === 'string' && data.qr_image_url.startsWith('https://')) qrImageUrl = data.qr_image_url;
       field('Khoản tạm ứng đã ghi', request.source_result_id && `#${request.source_result_id}`);
+      const advanceDate = typeof data.advance_date === 'string' && /^\d{4}-(0[1-9]|1[0-2])-\d{2}/.test(data.advance_date)
+        ? data.advance_date : request.request_date;
+      if (staff && staffId && advanceDate) {
+        const { month, total_amount } = await salaryAdvances.getSalaryAdvanceSummary(staffId, advanceDate.slice(0, 7));
+        salaryAdvanceSummary = { month, total_amount };
+      }
       missing = !staff;
       break;
     }
@@ -106,5 +115,5 @@ export async function readPaymentRequestSource(manager: EntityManager, request: 
       throw new NotFoundException('Phiếu chưa có chứng từ nguồn');
   }
 
-  return { source: request.source, fields, trips, missing, qr_image_url: qrImageUrl };
+  return { source: request.source, fields, trips, missing, qr_image_url: qrImageUrl, salary_advance_summary: salaryAdvanceSummary };
 }

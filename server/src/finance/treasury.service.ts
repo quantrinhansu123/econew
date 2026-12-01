@@ -50,7 +50,7 @@ export class TreasuryService {
     if (!request || (!canReadAll && !canReadAtHub && request.requester_id !== user.id)) {
       throw new NotFoundException('Không tìm thấy đề nghị thanh toán');
     }
-    return readPaymentRequestSource(this.source.manager, request);
+    return readPaymentRequestSource(this.source.manager, request, this.staff);
   }
 
   approve(id: string, dto: ApprovePaymentRequestDto, user: UserEntity) {
@@ -71,12 +71,12 @@ export class TreasuryService {
       const amount = Number(request.amount);
       if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('Số tiền phiếu không hợp lệ');
       const proof = dto.proof_image_url || request.attachment_urls?.[0];
+      request.attachment_urls = [...new Set([...(request.attachment_urls || []), ...(proof ? [proof] : [])])];
       const applied = await this.post(manager, request, fund.id, hubId, category, proof, user);
       Object.assign(request, {
         status: 'APPROVED', fund_id: fund.id, hub_id: hubId, cost_category: category,
         director_approved_by: user.id, director_approved_name: this.displayName(user), director_approved_at: new Date(),
         cash_journal_entry_id: applied.journalId || null, source_result_id: applied.sourceId || null,
-        attachment_urls: [...new Set([...(request.attachment_urls || []), ...(proof ? [proof] : [])])],
       });
       return this.result(await manager.getRepository(PaymentRequestEntity).save(request));
     });
@@ -126,12 +126,13 @@ export class TreasuryService {
     const payload = request.source_data || {};
     const amount = Number(request.amount);
     if (request.source_type === 'SALARY_ADVANCE') {
-      const advance = await this.staff.createSalaryAdvance({ ...payload, amount, fund_id: fundId, note: request.note || undefined } as CreateSalaryAdvanceDto, user, manager);
+      const advance = await this.staff.createSalaryAdvance({ ...(payload as unknown as CreateSalaryAdvanceDto), amount, fund_id: fundId,
+        note: request.note || undefined, attachment_urls: request.attachment_urls }, user, manager);
       return { sourceId: advance.id, journalId: advance.cash_journal_entry_id || undefined };
     }
     if (request.source_type === 'TRIP_EXPENSE') {
       const expense = await this.expenses.create({ ...payload, amount, fund_id: Number(fundId), category,
-        description: request.note || undefined, receipt_urls: [...new Set([...(request.attachment_urls || []), ...(proof ? [proof] : [])])] } as CreateExpenseDto, user, manager);
+        description: request.note || undefined, receipt_urls: request.attachment_urls } as CreateExpenseDto, user, manager);
       return { sourceId: expense.id };
     }
     if (request.source_type === 'TRIP_VENDOR_PAYMENT') {
@@ -156,7 +157,7 @@ export class TreasuryService {
       entry_date: new Date().toISOString().slice(0, 10), voucher_type: 'Chi', source: request.source,
       fund_id: fundId, vendor_id: request.vendor_id, hub_id: hubId, cost_category: category,
       detail: request.beneficiary_name, note: request.note, content: `[${request.request_code}] ${request.content}`,
-      income_amount: '0', expense_amount: request.amount, attachment_urls: [...new Set([...(request.attachment_urls || []), ...(proof ? [proof] : [])])],
+      income_amount: '0', expense_amount: request.amount, attachment_urls: request.attachment_urls,
       created_by_id: user.id, created_by_name: this.displayName(user),
     }));
     if (request.source_type === 'DELIVERY_RUN_EXPENSE') {

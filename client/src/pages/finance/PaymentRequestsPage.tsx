@@ -31,6 +31,7 @@ import {
   ReceiptImagePicker,
 } from "../../components/finance/ReceiptImagePicker";
 import DraggableScrollTableContainer from "../../components/ui/DraggableScrollTableContainer";
+import { ProofImageButton } from "../../components/ImagePreviewModal";
 import { SearchableSelect } from "../../components/ui/SearchableSelect";
 import PaymentRequestSourceDialog from "./PaymentRequestSourceDialog";
 
@@ -1168,6 +1169,7 @@ function ApprovePaymentRequestModal({ item, expenseCategories, onClose, onOpenSo
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving || uploading) return;
     setSaving(true);
     setError("");
     try {
@@ -1216,15 +1218,17 @@ function ApprovePaymentRequestModal({ item, expenseCategories, onClose, onOpenSo
             {eligibleFunds.map((fund) => <option key={fund.id} value={fund.id}>{fundLabel(fund)}</option>)}
           </select>
         </label>}
-        {!resubmit && item.source_type === 'TRIP_VENDOR_PAYMENT' && <div>
-          <p className="mb-1 text-xs font-bold">Ảnh chứng từ thanh toán</p>
-          {!!item.attachment_urls?.length && <ReceiptImageLinks images={item.attachment_urls} />}
-          <ReceiptImagePicker images={proof} onChange={(urls) => setProof(urls.slice(-1))} onUploadingChange={setUploading} disabled={saving} />
+        {!resubmit && <div className="space-y-2">
+          <p className="text-xs font-bold">Ảnh chứng từ thanh toán <span className="font-normal text-muted-foreground">(không bắt buộc)</span></p>
+          {!!item.attachment_urls?.length && <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {item.attachment_urls.map((url, index) => <ProofImageButton key={url} imageUrl={url} label={`Xem ảnh đã có ${index + 1}`} />)}
+          </div>}
+          <ReceiptImagePicker images={proof} onChange={setProof} maxImages={1} onUploadingChange={setUploading} disabled={saving} />
         </div>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         {fundError && <p role="alert" className="text-sm text-red-700">{fundError}</p>}
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={saving} className="rounded-lg border px-3 py-2 text-sm font-bold">Đóng</button>
+          <button type="button" onClick={onClose} disabled={saving || uploading} className="rounded-lg border px-3 py-2 text-sm font-bold">Đóng</button>
           <button type="submit" disabled={saving || uploading || (!resubmit && !fundId)} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-60">
             {saving ? "Đang lưu…" : resubmit ? "Gửi duyệt lại" : "Xác nhận chi"}
           </button>

@@ -52,11 +52,20 @@ describe('salary advance payroll synchronization', () => {
   }
 
   it('returns a previously saved payroll to automatic advances when a voucher is entered later', async () => {
-    const { service, user, adjustmentRepository } = setup();
+    const { service, user, adjustmentRepository, journalRepository } = setup();
     await service.createSalaryAdvance({ staff_member_id: '1', advance_date: '2026-10-31', amount: 3_900_000, fund_id: '4' }, user);
     expect(adjustmentRepository.update).toHaveBeenCalledWith(
       { staff_member_id: '1', payroll_month: '2026-10' }, { advance_override: null },
     );
+    expect(journalRepository.save).toHaveBeenCalledWith(expect.objectContaining({ attachment_urls: [] }));
+  });
+
+  it('keeps the treasurer’s proof on the salary advance cash journal entry', async () => {
+    const { service, user, journalRepository } = setup();
+    const proof = 'https://example.test/receipt.png';
+    await service.createSalaryAdvance({ staff_member_id: '1', advance_date: '2026-11-30', amount: 6_000_000, fund_id: '4', attachment_urls: [proof] }, user);
+
+    expect(journalRepository.save).toHaveBeenCalledWith(expect.objectContaining({ attachment_urls: [proof] }));
   });
 
   it('releases saved amounts for both employees and months when a voucher is reassigned', async () => {

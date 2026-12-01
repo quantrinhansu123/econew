@@ -19,6 +19,7 @@ interface SourceDetails {
   }[];
   missing: boolean;
   qr_image_url?: string;
+  salary_advance_summary?: { month: string; total_amount: number };
 }
 
 export default function PaymentRequestSourceDialog({ item, onClose }: { item: PaymentRequestItem; onClose: () => void }) {
@@ -55,10 +56,16 @@ export default function PaymentRequestSourceDialog({ item, onClose }: { item: Pa
         </button>
       </header>
       <div className="space-y-4 p-5 text-sm">
-        <div>
-          <p className="font-bold">{item.content}</p>
-          <p className="mt-1 text-lg font-black text-primary tabular-nums">{formatMoney(item.amount)}</p>
-          {item.note && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{item.note}</p>}
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
+          <div>
+            <p className="font-bold">{item.content}</p>
+            <p className="mt-1 text-lg font-black text-primary tabular-nums">{formatMoney(item.amount)}</p>
+            {item.note && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{item.note}</p>}
+          </div>
+          {source?.salary_advance_summary && <dl className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+            <dt className="text-xs font-semibold">Đã ứng trong tháng {source.salary_advance_summary.month.split('-').reverse().join('/')}</dt>
+            <dd className="mt-1 font-black tabular-nums">{formatMoney(source.salary_advance_summary.total_amount)}</dd>
+          </dl>}
         </div>
         {error && <p role="alert" className="text-red-700">{error}</p>}
         {!source && !error && <p role="status" className="flex items-center gap-2 text-muted-foreground"><Loader2 size={16} className="animate-spin" /> Đang tải chứng từ nguồn…</p>}

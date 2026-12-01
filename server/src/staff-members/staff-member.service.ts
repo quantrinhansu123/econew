@@ -315,7 +315,7 @@ export class StaffMemberService {
     }, currentUser));
   }
 
-  async createSalaryAdvance(dto: CreateSalaryAdvanceDto, currentUser: UserEntity, transaction?: EntityManager) {
+  async createSalaryAdvance(dto: CreateSalaryAdvanceDto & { attachment_urls?: string[] }, currentUser: UserEntity, transaction?: EntityManager) {
     const [staff, fund] = await Promise.all([
       (transaction?.getRepository(StaffMemberEntity) ?? this.staffRepository).findOne({ where: { id: dto.staff_member_id }, relations: ['hub'] }),
       (transaction?.getRepository(CashFundEntity) ?? this.cashFundRepository).findOne({ where: { id: dto.fund_id, is_active: true }, relations: ['hub'] }),
@@ -342,7 +342,7 @@ export class StaffMemberService {
         content: `Tạm ứng lương ${staff.full_name}`,
         income_amount: '0',
         expense_amount: String(dto.amount),
-        attachment_urls: [],
+        attachment_urls: dto.attachment_urls ?? [],
         created_by_id: currentUser.id,
         created_by_name: currentUser.full_name?.trim() || currentUser.username,
       }));
