@@ -42,3 +42,7 @@ export class ProposeDeliveryRunExpenseDto {
   @IsString() @MaxLength(255) cost_category: string;
   @IsOptional() @IsString() @MaxLength(1000) note?: string;
 }
+
+export class ProposeDeliveryRunFreightDto extends ProposeDeliveryRunExpenseDto {
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(999_999_999_999) amount?: number;
+}

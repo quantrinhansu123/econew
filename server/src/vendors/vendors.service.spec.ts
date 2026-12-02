@@ -134,7 +134,7 @@ describe('VendorsService opening debt', () => {
     trucks: [],
   } as any;
 
-  function createService() {
+  function createService(hcmFreights: unknown[] = []) {
     const vendorQb = chain();
     vendorQb.getMany.mockResolvedValue([vendor]);
     const tripQb = chain();
@@ -143,9 +143,12 @@ describe('VendorsService opening debt', () => {
     const vendorsRepository = {
       createQueryBuilder: jest.fn().mockReturnValue(vendorQb),
       findOne: jest.fn().mockResolvedValue(vendor),
+      manager: { query: jest.fn().mockResolvedValue(hcmFreights) },
     } as any;
     const debtEntriesRepository = { find: jest.fn().mockResolvedValue([]) } as any;
-    const paymentsRepository = { find: jest.fn().mockResolvedValue([]) } as any;
+    const paymentQb = chain();
+    paymentQb.getMany.mockResolvedValue([]);
+    const paymentsRepository = { find: jest.fn().mockResolvedValue([]), createQueryBuilder: jest.fn().mockReturnValue(paymentQb) } as any;
     const tripsRepository = { createQueryBuilder: jest.fn().mockReturnValue(tripQb) } as any;
     const manifestWaybillsRepository = {} as any;
     const expensesRepository = { find: jest.fn().mockResolvedValue([]) } as any;
@@ -184,6 +187,26 @@ describe('VendorsService opening debt', () => {
       description: 'Công nợ tồn đầu kỳ',
     });
   });
+
+  it('includes entered HCM freight and counts each linked disbursement once across reporting periods', async () => {
+    const incurredAt = new Date('2026-11-28T04:00:00Z');
+    const paidAt = new Date('2026-12-02T08:00:00Z');
+    const freight = { vendor_id: vendor.id, license_plate: '50H-100', planned_departure_at: incurredAt, incurred_at: incurredAt };
+    const service = createService([
+      { ...freight, run_id: '20', expense_id: '25', amount: '500000', paid_at: null },
+      { ...freight, run_id: '21', expense_id: '26', amount: '1100000', paid_at: paidAt },
+    ]);
+
+    expect((await service.getDebtReport()).items[0]).toMatchObject({ total_incurred: 3_100_000, total_paid: 1_100_000, payable_balance: 2_000_000 });
+    const november = await service.getDebtDashboard(vendor.id, { to: new Date('2026-12-01T00:00:00Z') });
+    expect(november.summary).toMatchObject({ trip_count: 2, total_incurred: 1_600_000, total_paid: 0 });
+    expect(november.delivery_runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: '20', remaining_amount: 500_000 }),
+      expect.objectContaining({ id: '21', paid_amount: 1_100_000, remaining_amount: 0 }),
+    ]));
+    const december = await service.getLedger(vendor.id, { from: new Date('2026-12-01T00:00:00Z') });
+    expect(december.entries).toEqual([expect.objectContaining({ delivery_run_id: '21', type: 'PAYMENT', signed_amount: -1_100_000, running_balance: 2_000_000 })]);
+  });
 });
 
 describe('VendorsService delivery assignment costs', () => {
@@ -196,7 +219,7 @@ describe('VendorsService delivery assignment costs', () => {
     ]).mockResolvedValueOnce([{ waybill_id: '1' }]) };
     const waybills = { find: jest.fn().mockResolvedValue([bill, { ...bill, id: '2', waybill_code: 'ECO2', last_mile_cost_amount: '50000' }]), manager: { getRepository: () => splits } };
     const tripQb = chain(); tripQb.getMany.mockResolvedValue([]);
-    const vendors = { findOne: jest.fn().mockResolvedValue(vendor), save: jest.fn(async value => value) };
+    const vendors = { findOne: jest.fn().mockResolvedValue(vendor), save: jest.fn(async value => value), manager: { query: jest.fn().mockResolvedValue([]) } };
     const empty = { find: jest.fn().mockResolvedValue([]) };
     const service = new VendorsService(vendors as any, empty as any, empty as any, { createQueryBuilder: () => tripQb } as any, {} as any, empty as any, waybills as any);
     await service.refreshPayableBalance('12');

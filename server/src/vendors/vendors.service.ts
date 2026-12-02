@@ -46,6 +46,18 @@ type LedgerRow = {
   manifest_code?: string | null;
   payment_id?: string | null;
   linked_trip_ids?: string[];
+  delivery_run_id?: string;
+};
+
+type HcmRunFreight = {
+  expense_id: string;
+  run_id: string;
+  vendor_id: string;
+  license_plate: string;
+  planned_departure_at: Date;
+  incurred_at: Date;
+  amount: string;
+  paid_at: Date | null;
 };
 
 @Injectable()
@@ -157,20 +169,26 @@ export class VendorsService {
           truck_count: vendor.trucks?.length ?? 0,
           license_plates: (vendor.trucks ?? []).map((t) => t.bks || t.license_plate).filter(Boolean),
         };
-      }),
+      }).sort((left, right) => right.payable_balance - left.payable_balance),
       grand_total: vendors.reduce((sum, v) => sum + (balanceMap.get(v.id)?.remaining ?? 0), 0),
     };
   }
 
   async getDebtDashboard(vendorId: string, query: QueryVendorDebtDto) {
     const vendor = await this.findOne(vendorId);
-    const trips = await this.queryVendorTrips(vendorId, query.from, query.to);
-    const periodTotal = trips.reduce((sum, t) => sum + this.tripCost(t), 0);
-    const licensePlates = [...new Set(trips.map((t) => t.truck?.bks || t.truck?.license_plate).filter(Boolean))] as string[];
-    const balance = (await this.computeBalancesForVendors([vendorId])).get(vendorId)!;
-
-    const paymentsInPeriod = await this.queryVendorPayments(vendorId, query.from, query.to);
-    const periodPaid = paymentsInPeriod.reduce((sum, p) => sum + Number(p.amount), 0);
+    const [trips, paymentsInPeriod, hcmFreights] = await Promise.all([
+      this.queryVendorTrips(vendorId, query.from, query.to),
+      this.queryVendorPayments(vendorId, query.from, query.to),
+      this.queryHcmRunFreights([vendorId]),
+    ]);
+    const inPeriod = (date: Date) => (!query.from || date >= query.from) && (!query.to || date <= query.to);
+    const runsInPeriod = hcmFreights.filter((row) => inPeriod(row.incurred_at));
+    const periodTotal = trips.reduce((sum, t) => sum + this.tripCost(t), 0)
+      + runsInPeriod.reduce((sum, row) => sum + Number(row.amount), 0);
+    const periodPaid = paymentsInPeriod.reduce((sum, p) => sum + Number(p.amount), 0)
+      + hcmFreights.reduce((sum, row) => sum + (row.paid_at && inPeriod(row.paid_at) ? Number(row.amount) : 0), 0);
+    const licensePlates = [...new Set([...trips.map((t) => t.truck?.bks || t.truck?.license_plate), ...runsInPeriod.map((row) => row.license_plate)].filter(Boolean))] as string[];
+    const balance = (await this.computeBalancesForVendors([vendorId], undefined, hcmFreights)).get(vendorId)!;
 
     return {
       vendor: {
@@ -185,7 +203,7 @@ export class VendorsService {
       },
       period: { from: query.from ?? null, to: query.to ?? null },
       summary: {
-        trip_count: trips.length,
+        trip_count: trips.length + runsInPeriod.length,
         license_plates: licensePlates,
         total_incurred: periodTotal,
         total_paid: periodPaid,
@@ -207,13 +225,19 @@ export class VendorsService {
         manifest_id: trip.manifest_id,
         manifest_code: trip.manifest?.manifest_code ?? null,
       })),
+      delivery_runs: runsInPeriod.map((row) => ({
+        id: row.run_id, departure_time: row.planned_departure_at, license_plate: row.license_plate,
+        trip_cost: Number(row.amount), paid_amount: row.paid_at ? Number(row.amount) : 0,
+        remaining_amount: row.paid_at ? 0 : Number(row.amount),
+      })),
     };
   }
 
   async getLedger(vendorId: string, query: QueryVendorDebtDto) {
     await this.findOne(vendorId);
-    const rows = await this.buildLedger(vendorId, query.from, query.to);
-    const balance = (await this.computeBalancesForVendors([vendorId])).get(vendorId)!;
+    const hcmFreights = await this.queryHcmRunFreights([vendorId]);
+    const rows = await this.buildLedger(vendorId, hcmFreights, query.from, query.to);
+    const balance = (await this.computeBalancesForVendors([vendorId], undefined, hcmFreights)).get(vendorId)!;
     return {
       vendor_id: vendorId,
       balance,
@@ -853,7 +877,16 @@ export class VendorsService {
     ];
   }
 
-  private async computeBalancesForVendors(vendorIds: string[], manager?: EntityManager) {
+  private queryHcmRunFreights(vendorIds: string[], manager?: EntityManager): Promise<HcmRunFreight[]> {
+    return (manager ?? this.vendorsRepository.manager).query(`SELECT e.id AS expense_id, r.id AS run_id, r.vendor_id,
+      r.license_plate, r.planned_departure_at, e.created_at AS incurred_at, e.amount, j.created_at AS paid_at
+      FROM delivery_runs r JOIN delivery_run_expenses e ON e.run_id = r.id AND e.kind = 'FREIGHT'
+      LEFT JOIN cash_journal_entries j ON j.id = e.journal_entry_id
+      WHERE r.assignment_type = 'PARTNER' AND r.vendor_id = ANY($1::bigint[])
+      ORDER BY e.created_at DESC, e.id DESC`, [vendorIds]);
+  }
+
+  private async computeBalancesForVendors(vendorIds: string[], manager?: EntityManager, hcmFreights?: HcmRunFreight[]) {
     const map = new Map<string, { total_incurred: number; total_paid: number; remaining: number }>();
     if (!vendorIds.length) return map;
 
@@ -861,6 +894,13 @@ export class VendorsService {
     const expensesRepository = manager?.getRepository(ExpenseEntity) ?? this.expensesRepository;
     const debtEntriesRepository = manager?.getRepository(VendorDebtEntryEntity) ?? this.debtEntriesRepository;
     const paymentsRepository = manager?.getRepository(VendorPaymentEntity) ?? this.paymentsRepository;
+    const hcmTotals = new Map<string, { incurred: number; paid: number }>();
+    for (const row of hcmFreights ?? await this.queryHcmRunFreights(vendorIds, manager)) {
+      const totals = hcmTotals.get(row.vendor_id) ?? { incurred: 0, paid: 0 };
+      totals.incurred += Number(row.amount);
+      if (row.paid_at) totals.paid += Number(row.amount);
+      hcmTotals.set(row.vendor_id, totals);
+    }
 
     for (const vendorId of vendorIds) {
       const vendor = await vendorsRepository.findOne({ where: { id: vendorId } });
@@ -877,9 +917,10 @@ export class VendorsService {
       });
       const stackIncurred = stackDebts.reduce((sum, entry) => sum + Number(entry.amount ?? 0), 0);
       const openingDebt = Number(vendor?.opening_debt ?? 0);
-      const totalIncurred = openingDebt + tripIncurred + stackIncurred + expenseIncurred + lastMileIncurred;
+      const hcm = hcmTotals.get(vendorId);
+      const totalIncurred = openingDebt + tripIncurred + stackIncurred + expenseIncurred + lastMileIncurred + (hcm?.incurred ?? 0);
       const payments = await paymentsRepository.find({ where: { vendor_id: vendorId } });
-      const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+      const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount), 0) + (hcm?.paid ?? 0);
       map.set(vendorId, {
         total_incurred: totalIncurred,
         total_paid: totalPaid,
@@ -889,7 +930,7 @@ export class VendorsService {
     return map;
   }
 
-  private async buildLedger(vendorId: string, from?: Date, to?: Date): Promise<LedgerRow[]> {
+  private async buildLedger(vendorId: string, hcmFreights: HcmRunFreight[], from?: Date, to?: Date): Promise<LedgerRow[]> {
     const vendor = await this.findOne(vendorId);
     const trips = await this.queryVendorTrips(vendorId);
     const payments = await this.paymentsRepository.find({
@@ -975,6 +1016,15 @@ export class VendorsService {
         payment_id: payment.id,
         linked_trip_ids: (payment.trips ?? []).map((t) => t.id),
       });
+    }
+
+    for (const freight of hcmFreights) {
+      const amount = Number(freight.amount);
+      const context = { amount, license_plate: freight.license_plate, delivery_run_id: freight.run_id };
+      events.push({ ...context, id: `hcm-freight-${freight.expense_id}`, type: 'COST', date: freight.incurred_at,
+        description: `Cước chuyến HCM #${freight.run_id}`, signed_amount: amount });
+      if (freight.paid_at) events.push({ ...context, id: `hcm-payment-${freight.expense_id}`, type: 'PAYMENT', date: freight.paid_at,
+        description: `Thanh toán cước HCM #${freight.run_id}`, signed_amount: -amount });
     }
 
     const stackDebts = await this.debtEntriesRepository.find({

@@ -28,6 +28,16 @@ export class TreasuryService {
     private readonly settlements: VendorSettlementsService,
   ) {}
 
+  async getCreateOptions(user: UserEntity) {
+    const hubIds = isManager(user.role_mask) ? null : getAssignedHubIds(user);
+    const [hubs, vendors] = await Promise.all([
+      this.source.query(`SELECT id, code, name FROM hubs WHERE is_active AND deleted_at IS NULL
+        AND ($1::bigint[] IS NULL OR id = ANY($1)) ORDER BY code`, [hubIds]),
+      this.source.query(`SELECT id, code, name FROM vendors WHERE status = 'ACTIVE' ORDER BY name, code`),
+    ]);
+    return { hubs, vendors };
+  }
+
   create(dto: CreatePaymentRequestDto, user: UserEntity) {
     this.assertHub(dto.hub_id, user);
     return this.source.transaction((manager) => submitPaymentProposal(manager, {
@@ -113,7 +123,7 @@ export class TreasuryService {
       request.note = dto.note?.trim() || null;
       if (dto.attachment_urls !== undefined) request.attachment_urls = [...new Set(dto.attachment_urls)];
       if (!request.source_type) {
-        request.beneficiary_name = dto.beneficiary_name?.trim() || request.beneficiary_name;
+        if (dto.beneficiary_name !== undefined) request.beneficiary_name = dto.beneficiary_name?.trim() || '';
         request.content = dto.content?.trim() || request.content;
       }
       request.status = RESUBMITTED_STATUS;
@@ -156,7 +166,7 @@ export class TreasuryService {
     const journal = await journalRepo.save(journalRepo.create({
       entry_date: new Date().toISOString().slice(0, 10), voucher_type: 'Chi', source: request.source,
       fund_id: fundId, vendor_id: request.vendor_id, hub_id: hubId, cost_category: category,
-      detail: request.beneficiary_name, note: request.note, content: `[${request.request_code}] ${request.content}`,
+      detail: request.beneficiary_name || request.content, note: request.note, content: `[${request.request_code}] ${request.content}`,
       income_amount: '0', expense_amount: request.amount, attachment_urls: request.attachment_urls,
       created_by_id: user.id, created_by_name: this.displayName(user),
     }));

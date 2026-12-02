@@ -5,7 +5,7 @@ import { getAssignedHubIds } from '../common/user-hub-scope';
 import { submitPaymentProposal } from '../finance/payment-proposal';
 import type { UserEntity } from '../users/user.entity';
 import { WaybillsService } from '../waybills/waybills.service';
-import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto, type UpdateDeliveryRunDto } from './delivery-runs.dto';
+import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto, type ProposeDeliveryRunFreightDto, type UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type RunTask } from './hcm-ready-tasks';
 
 interface DeliveryRun {
@@ -17,6 +17,15 @@ interface DeliveryRun {
   driver_name: string;
   license_plate: string;
   departed_at: string | null;
+}
+
+interface DeliveryRunExpense {
+  id: string;
+  kind: keyof typeof DELIVERY_EXPENSE_LABELS;
+  amount: string;
+  note: string | null;
+  payment_request_id: string | null;
+  journal_entry_id: string | null;
 }
 
 @Injectable()
@@ -34,7 +43,7 @@ export class DeliveryRunsService {
     const hub = await this.hub(this.source.manager, user);
     const showCosts = this.canSeeCosts(user);
     const rows = await this.source.query(`
-      SELECT r.*, v.name AS vendor_name, n.bill_count, n.package_count ${showCosts ? ', e.total_amount, e.paid_amount' : ''}
+      SELECT r.*, v.name AS vendor_name, n.bill_count, n.package_count ${showCosts ? ', e.total_amount, e.paid_amount, to_jsonb(freight) AS freight' : ''}
       FROM (SELECT * FROM delivery_runs WHERE hub_id = $1 ORDER BY planned_departure_at DESC, id DESC LIMIT 51 OFFSET $2) r
       LEFT JOIN vendors v ON v.id = r.vendor_id
       CROSS JOIN LATERAL (
@@ -44,7 +53,11 @@ export class DeliveryRunsService {
       ${showCosts ? `CROSS JOIN LATERAL (
         SELECT COALESCE(sum(amount), 0) AS total_amount, COALESCE(sum(amount) FILTER (WHERE journal_entry_id IS NOT NULL), 0) AS paid_amount
         FROM delivery_run_expenses WHERE run_id = r.id
-      ) e` : ''}
+      ) e LEFT JOIN LATERAL (
+        SELECT x.id::text, x.kind, x.amount, x.journal_entry_id::text, pr.request_code, pr.status AS proposal_status
+        FROM delivery_run_expenses x LEFT JOIN payment_requests pr ON pr.id = x.payment_request_id
+        WHERE x.run_id = r.id AND x.kind = 'FREIGHT' ORDER BY x.id LIMIT 1
+      ) freight ON true` : ''}
       ORDER BY r.planned_departure_at DESC, r.id DESC
     `, [hub, Math.max(0, Math.min(1000, page - 1)) * 50]);
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
@@ -234,24 +247,44 @@ export class DeliveryRunsService {
   }
 
   proposeExpense(id: string, expenseId: string, dto: ProposeDeliveryRunExpenseDto, user: UserEntity) {
-    if (!dto.cost_category.trim()) throw new BadRequestException('Vui lòng chọn mục hạch toán');
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
-      const run = await this.getRun(manager, id, hub);
-      const [expense] = await manager.query(`SELECT e.*, v.name AS vendor_name FROM delivery_run_expenses e
-        JOIN delivery_runs r ON r.id = e.run_id LEFT JOIN vendors v ON v.id = r.vendor_id
-        WHERE e.run_id = $1 AND e.id = $2 FOR UPDATE OF e`, [id, expenseId]);
+      const run = await this.getRun(manager, id, hub, true);
+      const [expense] = await manager.query<DeliveryRunExpense[]>('SELECT * FROM delivery_run_expenses WHERE run_id = $1 AND id = $2 FOR UPDATE', [id, expenseId]);
       if (!expense) throw new NotFoundException('Không tìm thấy khoản chi của chuyến xe');
-      if (expense.journal_entry_id || expense.payment_request_id) throw new ConflictException('Khoản chi đã có đề nghị. Mở đề nghị thanh toán để theo dõi hoặc gửi lại');
-      const label = DELIVERY_EXPENSE_LABELS[expense.kind as keyof typeof DELIVERY_EXPENSE_LABELS];
-      const request = await submitPaymentProposal(manager, { amount: Number(expense.amount),
-        beneficiary: expense.vendor_name || run.driver_name, content: `${label} · Chuyến giao HCM #${id} (${run.license_plate})`,
-        category: dto.cost_category, note: dto.note || expense.note, hubId: hub, vendorId: run.vendor_id,
-        source: 'Chuyến giao HCM', sourceType: 'DELIVERY_RUN_EXPENSE', sourceRef: id, data: { expense_id: expenseId },
-      }, user);
-      await manager.query('UPDATE delivery_run_expenses SET payment_request_id = $1 WHERE id = $2', [request.id, expenseId]);
-      return { id: request.id, request_code: request.request_code };
+      return this.submitExpenseProposal(manager, run, hub, expense, dto, user);
     });
+  }
+
+  proposeFreight(id: string, dto: ProposeDeliveryRunFreightDto, user: UserEntity) {
+    return this.source.transaction(async (manager) => {
+      const hub = await this.hub(manager, user);
+      const run = await this.getRun(manager, id, hub, true);
+      let [freight] = await manager.query<DeliveryRunExpense[]>(`SELECT * FROM delivery_run_expenses WHERE run_id = $1 AND kind = 'FREIGHT' FOR UPDATE`, [id]);
+      if (!freight) {
+        if (run.assignment_type !== 'PARTNER' || !dto.amount) throw new BadRequestException('Vui lòng nhập cước chuyến lớn hơn 0');
+        [freight] = await manager.query<DeliveryRunExpense[]>(`INSERT INTO delivery_run_expenses (run_id, kind, amount)
+          VALUES ($1, 'FREIGHT', $2) RETURNING *`, [id, dto.amount]);
+      } else if (dto.amount != null && Number(freight.amount) !== dto.amount) {
+        throw new ConflictException('Cước chuyến đã thay đổi. Tải lại bảng chuyến trước khi gửi đề nghị');
+      }
+      return this.submitExpenseProposal(manager, run, hub, freight, dto, user);
+    });
+  }
+
+  private async submitExpenseProposal(manager: EntityManager, run: DeliveryRun, hub: string, expense: DeliveryRunExpense,
+    dto: ProposeDeliveryRunExpenseDto, user: UserEntity) {
+    if (!dto.cost_category.trim()) throw new BadRequestException('Vui lòng chọn mục hạch toán');
+    if (expense.journal_entry_id || expense.payment_request_id) throw new ConflictException('Khoản chi đã có đề nghị. Mở đề nghị thanh toán để theo dõi hoặc gửi lại');
+    const [vendor] = run.vendor_id ? await manager.query('SELECT name FROM vendors WHERE id = $1', [run.vendor_id]) : [];
+    const label = DELIVERY_EXPENSE_LABELS[expense.kind];
+    const request = await submitPaymentProposal(manager, { amount: Number(expense.amount),
+      beneficiary: vendor?.name || run.driver_name, content: `${label} · Chuyến giao HCM #${run.id} (${run.license_plate})`,
+      category: dto.cost_category, note: dto.note || expense.note || undefined, hubId: hub, vendorId: run.vendor_id,
+      source: 'Chuyến giao HCM', sourceType: 'DELIVERY_RUN_EXPENSE', sourceRef: run.id, data: { expense_id: expense.id },
+    }, user);
+    await manager.query('UPDATE delivery_run_expenses SET payment_request_id = $1 WHERE id = $2', [request.id, expense.id]);
+    return { id: request.id, request_code: request.request_code };
   }
 
   private async hub(manager: EntityManager, user: UserEntity): Promise<string> {

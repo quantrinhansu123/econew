@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -68,11 +68,12 @@ interface DashboardData {
     remaining_debt: number;
   };
   trips: TripRow[];
+  delivery_runs?: TripRow[];
 }
 
 interface LedgerEntry {
   id: string;
-  type: 'TRIP' | 'PAYMENT' | 'DEBT';
+  type: 'OPENING' | 'TRIP' | 'COST' | 'PAYMENT' | 'DEBT';
   date: string;
   amount: number;
   signed_amount: number;
@@ -82,6 +83,7 @@ interface LedgerEntry {
   license_plate?: string | null;
   payment_id?: string | null;
   linked_trip_ids?: string[];
+  delivery_run_id?: string;
 }
 
 interface LedgerData {
@@ -107,7 +109,6 @@ function currentMonthValue() {
 
 export default function FinanceVendorDebtPage() {
   const navigate = useNavigate();
-  const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<string[]>(defaultExpenseCategoryNames);
   const [report, setReport] = useState<DebtReport | null>(null);
   const [selectedVendorId, setSelectedVendorId] = useState('');
@@ -134,49 +135,49 @@ export default function FinanceVendorDebtPage() {
     return `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
   }, [month]);
 
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (signal: AbortSignal) => {
     setIsLoading(true);
     setError('');
     try {
       const params = new URLSearchParams();
       if (keyword.trim()) params.set('keyword', keyword.trim());
-      const [vendorRes, reportRes] = await Promise.all([
-        apiRequest<{ items?: VendorOption[] }>('/vendors?status=ACTIVE&limit=100').catch(() => ({ items: [] })),
-        apiRequest<DebtReport>(`/vendors/debt-report?${params}`),
-      ]);
-      const vendorList = Array.isArray(vendorRes) ? vendorRes : vendorRes.items || [];
-      setVendors(vendorList);
-      setReport(reportRes);
+      const result = await apiRequest<DebtReport>(`/vendors/debt-report?${params}`, { signal });
+      if (!signal.aborted) setReport(result);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Không tải được báo cáo công nợ NCC.');
+      if (!signal.aborted) setError(err instanceof ApiError ? err.message : 'Không tải được báo cáo công nợ NCC.');
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [keyword]);
 
-  const loadVendorDetail = useCallback(async (vendorId: string) => {
+  const loadVendorDetail = useCallback(async (vendorId: string, signal: AbortSignal) => {
+    setDashboard(null);
+    setLedger(null);
     if (!vendorId) {
-      setDashboard(null);
-      setLedger(null);
+      setIsDetailLoading(false);
       return;
     }
     setIsDetailLoading(true);
     try {
       const [dash, led] = await Promise.all([
-        apiRequest<DashboardData>(`/vendors/${vendorId}/debt-dashboard?${periodQuery}`),
-        apiRequest<LedgerData>(`/vendors/${vendorId}/ledger?${periodQuery}`),
+        apiRequest<DashboardData>(`/vendors/${vendorId}/debt-dashboard?${periodQuery}`, { signal }),
+        apiRequest<LedgerData>(`/vendors/${vendorId}/ledger?${periodQuery}`, { signal }),
       ]);
-      setDashboard(dash);
-      setLedger(led);
+      if (!signal.aborted) {
+        setDashboard(dash);
+        setLedger(led);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Không tải chi tiết NCC.');
+      if (!signal.aborted) setError(err instanceof ApiError ? err.message : 'Không tải chi tiết NCC.');
     } finally {
-      setIsDetailLoading(false);
+      if (!signal.aborted) setIsDetailLoading(false);
     }
   }, [periodQuery]);
 
   useEffect(() => {
-    void loadReport();
+    const abort = new AbortController();
+    void loadReport(abort.signal);
+    return () => abort.abort();
   }, [loadReport]);
 
   useEffect(() => {
@@ -187,10 +188,20 @@ export default function FinanceVendorDebtPage() {
   }, []);
 
   useEffect(() => {
-    void loadVendorDetail(selectedVendorId);
+    const abort = new AbortController();
+    void loadVendorDetail(selectedVendorId, abort.signal);
+    return () => abort.abort();
   }, [selectedVendorId, loadVendorDetail]);
 
-  const selectedVendor = vendors.find((v) => String(v.id) === selectedVendorId);
+  const reportVendors = report?.items ?? [];
+  const selectedVendor = reportVendors.find((vendor) => String(vendor.id) === selectedVendorId)
+    ?? (String(dashboard?.vendor.id) === selectedVendorId ? dashboard?.vendor : undefined);
+  const vendorOptions = selectedVendor && !reportVendors.some((vendor) => String(vendor.id) === selectedVendorId)
+    ? [...reportVendors, selectedVendor] : reportVendors;
+  const tripsInPeriod = [
+    ...(dashboard?.trips ?? []).map((trip) => ({ ...trip, hcm: false })),
+    ...(dashboard?.delivery_runs ?? []).map((trip) => ({ ...trip, hcm: true })),
+  ].sort((left, right) => Date.parse(right.departure_time) - Date.parse(left.departure_time));
 
   const paymentAllocationPreview = useMemo(() => {
     const amount = parseAmountInput(paymentForm.amount);
@@ -285,18 +296,19 @@ export default function FinanceVendorDebtPage() {
 
       <div className="flex flex-wrap items-end gap-2 rounded-2xl border border-border bg-white p-3 shadow-sm">
         <div className="min-w-[200px] flex-1">
-          <label className="text-[11px] font-bold uppercase text-muted-foreground">Nhà cung cấp</label>
+          <label htmlFor="vendor-debt-vendor" className="text-[11px] font-bold uppercase text-muted-foreground">Nhà cung cấp</label>
           <div className="relative mt-1">
             <Building2 size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <select
+              id="vendor-debt-vendor"
               value={selectedVendorId}
               onChange={(e) => setSelectedVendorId(e.target.value)}
               className="w-full h-10 rounded-lg border border-border pl-9 pr-8 text-[13px] font-medium appearance-none"
             >
               <option value="">— Chọn NCC để xem chi tiết —</option>
-              {vendors.map((v) => (
+              {vendorOptions.map((v) => (
                 <option key={String(v.id)} value={String(v.id)}>
-                  {v.name || v.code || `#${v.id}`}
+                  {[v.code, v.name].filter(Boolean).join(' · ') || `#${v.id}`}
                 </option>
               ))}
             </select>
@@ -316,11 +328,12 @@ export default function FinanceVendorDebtPage() {
           </div>
         </div>
         <div className="min-w-[160px] flex-1">
-          <label className="text-[11px] font-bold uppercase text-muted-foreground">Tìm NCC</label>
+          <label htmlFor="vendor-debt-search" className="text-[11px] font-bold uppercase text-muted-foreground">Tìm NCC</label>
           <input
+            id="vendor-debt-search"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            placeholder="VD: Chiến"
+            placeholder="Nhập mã hoặc tên NCC"
             className="mt-1 w-full h-10 rounded-lg border border-border px-3 text-[13px]"
           />
         </div>
@@ -360,11 +373,13 @@ export default function FinanceVendorDebtPage() {
                 Đang tải...
               </div>
             ) : (
-              <table className="w-full text-[13px]">
+              <table className="w-full min-w-[440px] text-[13px]">
                 <thead className="bg-slate-100 text-[11px] uppercase text-slate-600 sticky top-0">
                   <tr>
                     <th className="px-3 py-2 text-left">NCC</th>
-                    <th className="px-3 py-2 text-right">Dư nợ</th>
+                    <th className="px-3 py-2 text-right">Tổng phải trả</th>
+                    <th className="px-3 py-2 text-right">Đã thanh toán</th>
+                    <th className="px-3 py-2 text-right">Còn nợ</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -378,17 +393,19 @@ export default function FinanceVendorDebtPage() {
                       )}
                     >
                       <td className="px-3 py-2.5">
-                        <p className="font-extrabold">{row.name}</p>
+                        <button type="button" className="text-left font-extrabold focus-visible:underline" onClick={(event) => { event.stopPropagation(); setSelectedVendorId(String(row.id)); }}>{[row.code, row.name].filter(Boolean).join(' · ')}</button>
                         <p className="text-[11px] text-muted-foreground">{row.license_plates?.slice(0, 3).join(', ')}</p>
                       </td>
-                      <td className="px-3 py-2.5 text-right font-extrabold text-primary">{formatMoney(row.payable_balance)}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">{formatMoney(row.total_incurred)}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-emerald-700">{formatMoney(row.total_paid)}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap font-extrabold text-primary">{formatMoney(row.payable_balance)}</td>
                     </tr>
                   ))}
                 </tbody>
                 {report && (
                   <tfoot className="bg-slate-50 font-extrabold sticky bottom-0">
                     <tr>
-                      <td className="px-3 py-2.5 text-right">Tổng</td>
+                      <td colSpan={3} className="px-3 py-2.5 text-right">Tổng còn nợ</td>
                       <td className="px-3 py-2.5 text-right text-primary">{formatMoney(report.grand_total)}</td>
                     </tr>
                   </tfoot>
@@ -442,13 +459,13 @@ export default function FinanceVendorDebtPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {dashboard?.trips.map((trip) => (
-                    <tr key={String(trip.id)} className="border-t border-border hover:bg-muted/20">
+                  {tripsInPeriod.map((trip) => (
+                    <tr key={`${trip.hcm ? 'hcm' : 'trip'}-${trip.id}`} className="border-t border-border hover:bg-muted/20">
                       <td className="px-3 py-2.5">{formatDate(trip.departure_time)}</td>
                       <td className="px-3 py-2.5 font-bold">{trip.license_plate || '—'}</td>
                       <td className="px-3 py-2.5">
-                        #{trip.id}
-                        {trip.manifest_code ? ` · ${trip.manifest_code}` : ''}
+                        {trip.hcm ? <Link className="font-bold text-primary underline" to={`/delivery/hcm-runs?run=${encodeURIComponent(trip.id)}`}>HCM #{trip.id}</Link>
+                          : `#${trip.id}${trip.manifest_code ? ` · ${trip.manifest_code}` : ''}`}
                       </td>
                       <td className="px-3 py-2.5 text-right font-extrabold text-primary">{formatMoney(trip.trip_cost)}</td>
                       <td className="px-3 py-2.5 text-right font-bold text-emerald-700">{formatMoney(trip.paid_amount)}</td>
@@ -467,7 +484,7 @@ export default function FinanceVendorDebtPage() {
                   </tfoot>
                 )}
               </table>
-              {!dashboard?.trips.length && (
+              {!tripsInPeriod.length && (
                 <p className="p-6 text-center text-[13px] text-muted-foreground">Không có chuyến có cước trong kỳ này.</p>
               )}
             </div>
@@ -498,7 +515,7 @@ export default function FinanceVendorDebtPage() {
                         </span>
                       </td>
                       <td className="px-3 py-2.5 max-w-[240px] truncate" title={entry.description || ''}>
-                        {entry.description || '—'}
+                        {entry.delivery_run_id ? <Link className="font-semibold text-primary underline" to={`/delivery/hcm-runs?run=${encodeURIComponent(entry.delivery_run_id)}`}>{entry.description}</Link> : entry.description || '—'}
                         {entry.license_plate ? ` · ${entry.license_plate}` : ''}
                         {entry.linked_trip_ids?.length ? ` · Trip: ${entry.linked_trip_ids.join(', ')}` : ''}
                       </td>

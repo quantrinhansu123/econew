@@ -60,3 +60,27 @@ describe('salary advances in TreasuryService', () => {
     expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'APPROVED', attachment_urls: expected, cash_journal_entry_id: '20' }));
   });
 });
+
+describe('direct requests in TreasuryService', () => {
+  const user = { id: '4', username: 'warehouse', full_name: 'Nhân viên kho', role_mask: Roles.WAREHOUSE, hub_id: '2' } as UserEntity;
+
+  it('offers the user’s hubs and the active vendor directory', async () => {
+    const query = jest.fn().mockResolvedValueOnce([{ id: '2', code: 'HCM' }]).mockResolvedValueOnce([{ id: '9', code: 'NCC9' }]);
+    const service = new TreasuryService({ query } as unknown as DataSource, null!, null!, null!, null!);
+
+    await expect(service.getCreateOptions(user)).resolves.toEqual({ hubs: [{ id: '2', code: 'HCM' }], vendors: [{ id: '9', code: 'NCC9' }] });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('id = ANY($1)'), [['2']]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("status = 'ACTIVE'"));
+  });
+
+  it('records the creator and accepts a direct payment request without a beneficiary', async () => {
+    const repository = { create: jest.fn((row) => row), save: jest.fn(async (row) => row) };
+    const manager = { query: jest.fn().mockResolvedValue([{ id: '22' }]), getRepository: () => repository };
+    const source = { transaction: jest.fn((work) => work(manager)) } as unknown as DataSource;
+    const service = new TreasuryService(source, null!, null!, null!, null!);
+
+    await expect(service.create({ amount: 250_000, content: 'Mua vật tư', hub_id: '2', vendor_id: '9' }, user)).resolves.toMatchObject({
+      requester_id: '4', requester_name: 'Nhân viên kho', beneficiary_name: '', hub_id: '2', vendor_id: '9', status: 'PENDING_TREASURY',
+    });
+  });
+});

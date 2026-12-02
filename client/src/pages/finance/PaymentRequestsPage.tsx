@@ -142,8 +142,6 @@ export default function PaymentRequestsPage() {
   const canEdit = (item: PaymentRequestItem) => String(currentUser?.id) === String(item.requester_id) || (roleMask & 64) !== 0;
 
   const [items, setItems] = useState<PaymentRequestItem[]>([]);
-  const [hubs, setHubs] = useState<HubOption[]>([]);
-  const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<string[]>(
     defaultExpenseCategoryNames,
   );
@@ -178,27 +176,6 @@ export default function PaymentRequestsPage() {
     useState<PaymentRequestItem | null>(null);
   const [sourceItem, setSourceItem] = useState<PaymentRequestItem | null>(null);
 
-  const loadLookups = useCallback(async () => {
-    const [hubRes, vendorRes, categoryRes] = await Promise.allSettled([
-      apiRequest<HubOption[]>("/hubs"),
-      apiRequest<VendorOption[]>("/vendors"),
-      loadExpenseCategoryNames(),
-    ]);
-    if (hubRes.status === "fulfilled" && Array.isArray(hubRes.value)) {
-      setHubs(hubRes.value);
-    }
-    if (vendorRes.status === "fulfilled" && Array.isArray(vendorRes.value)) {
-      setVendors(vendorRes.value);
-    }
-    if (
-      categoryRes.status === "fulfilled" &&
-      Array.isArray(categoryRes.value) &&
-      categoryRes.value.length > 0
-    ) {
-      setExpenseCategories(categoryRes.value);
-    }
-  }, []);
-
   const loadRequests = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -225,8 +202,10 @@ export default function PaymentRequestsPage() {
   }, [statusFilter, dateFrom, dateTo, searchQ]);
 
   useEffect(() => {
-    void loadLookups();
-  }, [loadLookups]);
+    let current = true;
+    void loadExpenseCategoryNames().then((names) => { if (current && names.length) setExpenseCategories(names); }).catch(() => undefined);
+    return () => { current = false; };
+  }, []);
 
   useEffect(() => {
     void loadRequests();
@@ -805,8 +784,6 @@ export default function PaymentRequestsPage() {
       {/* Create Modal */}
       {createOpen && (
         <CreatePaymentRequestModal
-          hubs={hubs}
-          vendors={vendors}
           expenseCategories={expenseCategories}
           onClose={() => setCreateOpen(false)}
           onCreated={async (code) => {
@@ -864,14 +841,10 @@ export default function PaymentRequestsPage() {
 }
 
 function CreatePaymentRequestModal({
-  hubs,
-  vendors,
   expenseCategories,
   onClose,
   onCreated,
 }: {
-  hubs: HubOption[];
-  vendors: VendorOption[];
   expenseCategories: string[];
   onClose: () => void;
   onCreated: (code: string) => Promise<void>;
@@ -885,18 +858,32 @@ function CreatePaymentRequestModal({
   const [amountInput, setAmountInput] = useState("");
   const [content, setContent] = useState("");
   const [note, setNote] = useState("");
-  const [attachmentUrl, setAttachmentUrl] = useState("");
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [options, setOptions] = useState<{ hubs: HubOption[]; vendors: VendorOption[] }>();
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void apiRequest<{ hubs: HubOption[]; vendors: VendorOption[] }>("/finance/payment-requests/options", { signal: abort.signal }).then(
+      (value) => { if (!abort.signal.aborted) setOptions(value); },
+      (failure: unknown) => { if (!abort.signal.aborted) setOptionsError(failure instanceof Error ? failure.message : "Không tải được danh mục HUB và NCC."); },
+    );
+    return () => abort.abort();
+  }, [optionsAttempt]);
 
   const submit = async () => {
+    if (saving || uploading) return;
     const amount = parseAmountInput(amountInput);
     if (amount <= 0) {
       setError("Số tiền đề nghị thanh toán phải lớn hơn 0.");
       return;
     }
-    if (!beneficiary.trim() || !costCategory.trim()) {
-      setError("Vui lòng nhập người nhận và chọn mục hạch toán.");
+    if (!costCategory.trim()) {
+      setError("Vui lòng chọn mục hạch toán.");
       return;
     }
     if (!content.trim()) {
@@ -913,14 +900,14 @@ function CreatePaymentRequestModal({
           body: {
             request_date: requestDate,
             department_name: departmentName.trim() || null,
-            beneficiary_name: beneficiary.trim(),
+            beneficiary_name: beneficiary.trim() || undefined,
             hub_id: hubId || null,
             vendor_id: vendorId || null,
             cost_category: costCategory.trim() || null,
             amount,
             content: content.trim(),
             note: note.trim() || null,
-            attachment_urls: attachmentUrl ? [attachmentUrl] : [],
+            attachment_urls: attachments,
           },
         },
       );
@@ -940,21 +927,23 @@ function CreatePaymentRequestModal({
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm"
-        onClick={() => !saving && onClose()}
+        onClick={() => !saving && !uploading && onClose()}
       />
-      <div className="relative z-10 flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-white shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="create-payment-request-title" className="relative z-10 flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-primary">
               Bộ phận lập phiếu đề nghị
             </p>
-            <h2 className="text-base font-black text-foreground">
+            <h2 id="create-payment-request-title" className="text-base font-black text-foreground">
               Lập Đề nghị thanh toán mới
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={saving || uploading}
+            aria-label="Đóng form lập đề nghị"
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
           >
             <X size={18} />
@@ -1009,9 +998,10 @@ function CreatePaymentRequestModal({
 
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="block text-xs font-bold text-slate-700">
-              Đối tượng / Người thụ hưởng
+              Đối tượng / Người thụ hưởng (không bắt buộc)
               <input
                 value={beneficiary}
+                maxLength={255}
                 onChange={(e) => setBeneficiary(e.target.value)}
                 placeholder="Tên cá nhân / đơn vị nhận tiền..."
                 className="mt-1 h-9 w-full rounded-lg border border-border px-3 text-xs font-semibold"
@@ -1021,11 +1011,12 @@ function CreatePaymentRequestModal({
               Bưu cục (HUB)
               <select
                 value={hubId}
+                disabled={!options}
                 onChange={(e) => setHubId(e.target.value)}
                 className="mt-1 h-9 w-full rounded-lg border border-border px-2.5 text-xs font-semibold"
               >
                 <option value="">— Chọn HUB (nếu có) —</option>
-                {hubs.map((h) => (
+                {options?.hubs.map((h) => (
                   <option key={h.id} value={String(h.id)}>
                     {hubLabel(h)}
                   </option>
@@ -1036,11 +1027,12 @@ function CreatePaymentRequestModal({
               Nhà cung cấp (NCC)
               <select
                 value={vendorId}
+                disabled={!options}
                 onChange={(e) => setVendorId(e.target.value)}
                 className="mt-1 h-9 w-full rounded-lg border border-border px-2.5 text-xs font-semibold"
               >
                 <option value="">— Không chọn / Nội bộ —</option>
-                {vendors.map((v) => (
+                {options?.vendors.map((v) => (
                   <option key={v.id} value={String(v.id)}>
                     {vendorLabel(v)}
                   </option>
@@ -1048,6 +1040,8 @@ function CreatePaymentRequestModal({
               </select>
             </label>
           </div>
+          {!options && !optionsError && <p role="status" className="text-xs text-muted-foreground">Đang tải danh mục HUB và NCC…</p>}
+          {optionsError && <p role="alert" className="text-xs text-red-700">{optionsError} <button type="button" className="font-bold underline" onClick={() => { setOptionsError(""); setOptionsAttempt((attempt) => attempt + 1); }}>Tải lại</button></p>}
 
           <div>
             <label className="mb-1 block text-xs font-bold text-slate-700">
@@ -1089,15 +1083,10 @@ function CreatePaymentRequestModal({
               Ảnh hóa đơn / Chứng từ đính kèm
             </p>
             <ReceiptImagePicker
-              images={
-                attachmentUrl
-                  ? attachmentUrl
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                  : []
-              }
-              onChange={(urls) => setAttachmentUrl(urls.join(","))}
+              images={attachments}
+              onChange={setAttachments}
+              onUploadingChange={setUploading}
+              disabled={saving}
             />
           </div>
 
@@ -1112,7 +1101,7 @@ function CreatePaymentRequestModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={saving}
+            disabled={saving || uploading}
             className="h-9 rounded-lg border border-border bg-white px-4 text-xs font-bold text-slate-700"
           >
             Hủy
@@ -1120,7 +1109,7 @@ function CreatePaymentRequestModal({
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={saving}
+            disabled={saving || uploading}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-bold text-white disabled:opacity-60"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
@@ -1202,7 +1191,7 @@ function ApprovePaymentRequestModal({ item, expenseCategories, onClose, onOpenSo
         </label>
         {resubmit ? <>
           {!item.source_type && <>
-            <label className="block text-xs font-bold">Người nhận<input required maxLength={255} value={beneficiary} onChange={(event) => setBeneficiary(event.target.value)} className={inputClass} /></label>
+            <label className="block text-xs font-bold">Đối tượng / Người thụ hưởng (không bắt buộc)<input maxLength={255} value={beneficiary} onChange={(event) => setBeneficiary(event.target.value)} className={inputClass} /></label>
             <label className="block text-xs font-bold">Nội dung<input required maxLength={1000} value={content} onChange={(event) => setContent(event.target.value)} className={inputClass} /></label>
           </>}
           <label className="block text-xs font-bold">Số tiền (đ)

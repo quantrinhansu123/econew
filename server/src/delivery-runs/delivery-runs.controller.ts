@@ -5,7 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/roles';
 import type { UserEntity } from '../users/user.entity';
-import { CreateDeliveryRunDto, CreateDeliveryRunExpenseDto, DeliveryRunTasksDto, ProposeDeliveryRunExpenseDto, UpdateDeliveryRunDto } from './delivery-runs.dto';
+import { CreateDeliveryRunDto, CreateDeliveryRunExpenseDto, DeliveryRunTasksDto, ProposeDeliveryRunExpenseDto, ProposeDeliveryRunFreightDto, UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { DeliveryRunsService } from './delivery-runs.service';
 
 const dispatch = [Roles.DISPATCHER, Roles.MANAGER, Roles.DIRECTOR];
@@ -69,5 +69,11 @@ export class DeliveryRunsController {
   @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
   proposal(@Param('id') id: string, @Param('expenseId') expenseId: string, @Body() dto: ProposeDeliveryRunExpenseDto, @CurrentUser() user: UserEntity) {
     return this.runs.proposeExpense(id, expenseId, dto, user);
+  }
+
+  @Post(':id/freight/proposal')
+  @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
+  freightProposal(@Param('id') id: string, @Body() dto: ProposeDeliveryRunFreightDto, @CurrentUser() user: UserEntity) {
+    return this.runs.proposeFreight(id, dto, user);
   }
 }

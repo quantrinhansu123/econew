@@ -10,7 +10,7 @@ export const RESUBMITTED_STATUS = 'PENDING_TREASURY_REVIEW';
 
 export interface PaymentProposalInput {
   amount: number;
-  beneficiary: string;
+  beneficiary?: string;
   content: string;
   category?: string;
   note?: string;
@@ -28,7 +28,9 @@ export interface PaymentProposalInput {
 export async function submitPaymentProposal(manager: EntityManager, input: PaymentProposalInput, user: UserEntity) {
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0 || amount >= 1e12) throw new BadRequestException('Số tiền đề nghị không hợp lệ');
-  if (!input.beneficiary.trim() || !input.content.trim()) throw new BadRequestException('Vui lòng nhập người nhận và nội dung đề nghị');
+  if (!input.content.trim()) throw new BadRequestException('Vui lòng nhập nội dung đề nghị');
+  const beneficiary = input.beneficiary?.trim() || '';
+  if (input.sourceType && !beneficiary) throw new BadRequestException('Vui lòng nhập người nhận');
   const repo = manager.getRepository(PaymentRequestEntity);
   if (input.sourceType && input.sourceRef) {
     const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -48,7 +50,7 @@ export async function submitPaymentProposal(manager: EntityManager, input: Payme
     department_name: input.department?.trim() || null,
     requester_id: user.id,
     requester_name: user.full_name?.trim() || user.username,
-    beneficiary_name: input.beneficiary.trim(),
+    beneficiary_name: beneficiary,
     vendor_id: input.vendorId || null,
     amount: String(amount),
     content: input.content.trim(),

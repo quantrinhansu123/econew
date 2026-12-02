@@ -19,11 +19,11 @@ export class CreatePaymentRequestDto {
   @IsString()
   hub_id?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(255)
-  beneficiary_name: string;
+  beneficiary_name?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
