@@ -49,6 +49,7 @@ export interface InventoryPrintColumn {
 
 export interface InventoryPrintPayload {
   title?: string;
+  source?: 'delivery-tasks';
   printedAt: string;
   filterSummary: string;
   showPricing: boolean;

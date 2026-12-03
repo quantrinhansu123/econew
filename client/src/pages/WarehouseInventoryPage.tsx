@@ -73,6 +73,7 @@ import {
   resolveWeightKg,
   resolveSurcharge,
   resolveVat,
+  isWaybillVatEnabled,
   resolveVatInvoice,
   resolveVatRate,
   resolveTotalAmount,
@@ -269,6 +270,7 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
   const [isStackOpen, setIsStackOpen] = useState(false);
   const [isStackClosing, setIsStackClosing] = useState(false);
   const [releaseConfirm, setReleaseConfirm] = useState<ConfirmDialogState>(null);
+  const [savingVat, setSavingVat] = useState(false);
   const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
   const [advancedList, setAdvancedList] = useState(false);
   const loadsAllRows = advancedList;
@@ -764,6 +766,27 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
     }
   };
 
+  const saveVat = async (rows: WaybillInventoryItem[], enabled: boolean) => {
+    const ids = [...new Set(rows.filter((waybill) => isWaybillVatEnabled(waybill) !== enabled).map((waybill) => String(waybill.id)))];
+    if (!ids.length) return;
+    await apiRequest('/waybills/inventory/vat', { method: 'PATCH', body: { waybill_ids: ids, enabled } });
+    await loadInventory({ silent: true, force: true });
+    notifyWaybillListChanged();
+  };
+
+  const changeVat = async (enabled: boolean, row?: WaybillInventoryItem) => {
+    setSavingVat(true);
+    setActionError('');
+    try {
+      const rows = row ? [row] : applyAllOrdersColumnFilters(await loadAllInventoryRows(filters, variant), columnFilters);
+      await saveVat(rows, enabled);
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : 'Không cập nhật được VAT.');
+    } finally {
+      setSavingVat(false);
+    }
+  };
+
   const saveInlineBillingUnit = async (waybill: WaybillInventoryItem, billingUnit: string) => {
     setActionError('');
     try {
@@ -1209,6 +1232,14 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
                     sort={isAllOrders ? sort : undefined}
                     onSortChange={isAllOrders ? updateSort : undefined}
                     grouped={isAllOrders}
+                    vatToggle={isAllOrders && canViewPricing && canEdit ? {
+                      checked: totalRows > 0 && filteredWaybills.length === totalRows && filteredWaybills.every(isWaybillVatEnabled),
+                      disabled: savingVat || isLoading || !totalRows,
+                      count: totalRows,
+                      onChange: (enabled) => setReleaseConfirm({ title: `${enabled ? 'Bật' : 'Tắt'} VAT theo bộ lọc`,
+                        message: `Áp dụng cho ${totalRows} đơn khớp bộ lọc hiện tại, gồm các trang khác.`,
+                        confirmLabel: enabled ? 'Bật VAT' : 'Tắt VAT', onConfirm: () => changeVat(enabled) }),
+                    } : undefined}
                   />
                 </thead>
                 <tbody>
@@ -1237,6 +1268,8 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
                       onReleaseUnscheduledSplit={confirmReleaseUnscheduledSplit}
                       onCustomerLedger={openCustomerLedger}
                       onPricingSave={saveInlinePricing}
+                      onVatChange={isAllOrders && canViewPricing && canEdit ? (row, enabled) => changeVat(enabled, row) : undefined}
+                      savingVat={savingVat}
                       onPaymentNoteSave={saveInlinePaymentNote}
                       onNoChargeChange={toggleNoCharge}
                       onBillingUnitSave={saveInlineBillingUnit}
@@ -1460,6 +1493,8 @@ function InventoryRow({
   onReleaseUnscheduledSplit,
   onCustomerLedger,
   onPricingSave,
+  onVatChange,
+  savingVat,
   onPaymentNoteSave,
   onNoChargeChange,
   onBillingUnitSave,
@@ -1476,6 +1511,8 @@ function InventoryRow({
     amount: number,
   ) => Promise<void>;
   onPaymentNoteSave?: (waybill: WaybillInventoryItem, note: string) => Promise<void>;
+  onVatChange?: (waybill: WaybillInventoryItem, enabled: boolean) => Promise<void>;
+  savingVat?: boolean;
   onNoChargeChange?: (waybill: WaybillInventoryItem) => Promise<void>;
   onBillingUnitSave: (waybill: WaybillInventoryItem, billingUnit: string) => Promise<void>;
   showSelection?: boolean;
@@ -1742,7 +1779,11 @@ function InventoryRow({
       case 'vat_rate':
         return <td className={cellClass}>{canViewPricing ? resolveVatRate(waybill) : '—'}</td>;
       case 'vat':
-        return <td className={clsx(cellClass, 'text-right tabular-nums')}>{canViewPricing ? formatMoney(resolveVat(waybill)) : '—'}</td>;
+        return <td className={clsx(cellClass, 'text-right tabular-nums')}><label className="flex items-center justify-end gap-1.5">
+          {onVatChange && <input type="checkbox" className="size-4 shrink-0 accent-primary" disabled={savingVat}
+            aria-label={`VAT cho ${waybill.waybill_code}`} checked={isWaybillVatEnabled(waybill)}
+            onChange={(event) => void onVatChange(waybill, event.target.checked)} />}
+          {canViewPricing ? formatMoney(resolveVat(waybill)) : '—'}</label></td>;
       case 'surcharge':
         return (
           <td className={clsx(cellClass, 'font-bold text-right tabular-nums', isAllOrders && 'bg-orange-50/70 text-orange-900')}>

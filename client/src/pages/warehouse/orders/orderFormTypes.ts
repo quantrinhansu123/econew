@@ -1,5 +1,19 @@
 export type OrderWorkbenchTab = 'khach-hang' | 'hang-hoa' | 'thanh-toan';
 
+export interface CargoItem {
+  code: string;
+  package_count: number;
+  weight?: number;
+  volume_m3?: number;
+}
+
+export interface CargoItemForm {
+  code: string;
+  packageCount: string;
+  weight: string;
+  volumeM3: string;
+}
+
 export interface BillListItem {
   id: string;
   date: string;
@@ -48,6 +62,7 @@ export interface NewOrderFormState {
   dichVuGiaTang: string;
   soKhoang: string;
   noiDung: string;
+  cargoItems?: CargoItemForm[];
   ghiChu: string;
   specialGoods: string[];
   billImages: string[];

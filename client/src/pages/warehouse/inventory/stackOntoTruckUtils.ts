@@ -12,6 +12,7 @@ export interface StackOntoTruckFormRow {
   expected_arrival_label: string;
   expected_arrival_at?: string;
   delivery_instruction: string;
+  cargo?: { code: string; available: number; count: string; selected: boolean }[];
 }
 
 export interface StackOntoTruckSharedFields {
@@ -31,6 +32,7 @@ export interface StackOntoTruckPayloadItem {
   package_count: number;
   note: string;
   expected_arrival_at?: string;
+  cargo_items?: { code: string; package_count: number }[];
 }
 
 export interface StackOntoTruckPayload {
@@ -100,6 +102,9 @@ export function buildStackFormRows(waybills: WaybillInventoryItem[], loadingDate
       expected_arrival_label: formatExpectedArrivalLabel(loadingDate, waybill.dest_hub),
       expected_arrival_at: localExpected,
       delivery_instruction: buildDestinationInstruction(waybill),
+      ...(waybill.remaining_cargo_items?.length ? { cargo: waybill.remaining_cargo_items.map((item) => ({
+        code: item.code, available: item.package_count, count: String(item.package_count), selected: true,
+      })) } : {}),
     };
   });
 }
@@ -141,6 +146,7 @@ export function buildStackOntoTruckPayload(
       ...(shared.truck_id ? { truck_id: shared.truck_id } : {}),
       ...(row.loading_position ? { loading_position: Number(row.loading_position) } : {}),
       package_count: Number(row.package_count),
+      ...(row.cargo ? { cargo_items: row.cargo.filter((item) => item.selected).map((item) => ({ code: item.code, package_count: Number(item.count) })) } : {}),
       note: row.delivery_instruction,
       ...(row.expected_arrival_at ? { expected_arrival_at: new Date(row.expected_arrival_at).toISOString() } : {}),
     })),

@@ -5,7 +5,7 @@ import { ApiError, apiRequest } from '../lib/api';
 import { getStoredAuthUser } from '../lib/authUser';
 import VendorDetailDialog from './admin/vendors/dialogs/VendorDetailDialog';
 import type { Vendor, VendorListResponse } from './admin/vendors/types';
-import { IncomingTripTable } from './warehouse/incoming/IncomingTripTable';
+import { filterIncomingTripColumns, IncomingTripTable, type IncomingTripColumnFilters } from './warehouse/incoming/IncomingTripTable';
 import { IncomingExpectedTripCards } from './warehouse/incoming/IncomingExpectedTripCards';
 import { IncomingTripsPageLayout } from './warehouse/incoming/IncomingTripsPageLayout';
 import { IncomingTripDeleteDialog } from './warehouse/incoming/dialogs/IncomingTripDeleteDialog';
@@ -57,6 +57,7 @@ export default function WarehouseIncomingPage({
   const showHcmRuns = Boolean(role & (32 | 64)) || Boolean((role & (1 | 2 | 8)) && user?.hubs?.some((hub) => hub.code?.toUpperCase() === 'HCM'));
   const { trips, isLoading, error, updatedAt, refresh, updateTrip } = useIncomingTrips({ source: mode });
   const [keyword, setKeyword] = useState('');
+  const [columnFilters, setColumnFilters] = useState<IncomingTripColumnFilters>({});
   const [workspaceTripId, setWorkspaceTripId] = useState<string | null>(null);
   const [filterFromDate, setFilterFromDate] = useState('');
   const [filterToDate, setFilterToDate] = useState('');
@@ -162,6 +163,7 @@ export default function WarehouseIncomingPage({
 
   const handleClearFilters = useCallback(() => {
     setKeyword('');
+    setColumnFilters({});
     setFilterFromDate('');
     setFilterToDate('');
     setVendorCode('');
@@ -172,13 +174,13 @@ export default function WarehouseIncomingPage({
 
   const filteredTrips = useMemo(() => {
     let result = filterTripsByKeyword(trips, keyword);
-    result = filterTripsByDateRange(result, filterFromDate, filterToDate);
+    result = filterTripsByDateRange(result, filterFromDate, filterToDate, mode === 'overview' ? 'departure' : 'arrival');
     result = filterTripsByPlates(result, enabledPlates, plateOptions);
     result = filterTripsByStatuses(result, enabledStatuses, statusValues);
     result = filterTripsByPaymentStatuses(result, enabledPaymentStatuses, paymentStatusValues);
     result = filterTripsByVendorCode(result, vendorCode);
-    return result;
-  }, [trips, keyword, filterFromDate, filterToDate, enabledPlates, plateOptions, enabledStatuses, statusValues, enabledPaymentStatuses, paymentStatusValues, vendorCode]);
+    return filterIncomingTripColumns(result, columnFilters);
+  }, [trips, keyword, filterFromDate, filterToDate, enabledPlates, plateOptions, enabledStatuses, statusValues, enabledPaymentStatuses, paymentStatusValues, vendorCode, columnFilters, mode]);
 
   const summary = useMemo(() => summarizeIncomingTrips(filteredTrips), [filteredTrips]);
   const displayTrips = useMemo(() => sortTrips(filteredTrips), [filteredTrips]);
@@ -197,7 +199,7 @@ export default function WarehouseIncomingPage({
     statusValues,
     enabledPaymentStatuses,
     paymentStatusValues,
-  );
+  ) || Object.values(columnFilters).some((value) => value.trim());
 
   const emptyHint = filtersActive
     ? `Không có chuyến phù hợp bộ lọc${filterFromDate || filterToDate ? ` (${formatFilterDateRangeLabel(filterFromDate, filterToDate)})` : ''}.`
@@ -348,6 +350,7 @@ export default function WarehouseIncomingPage({
         onKeywordChange={setKeyword}
         filterFromDate={filterFromDate}
         filterToDate={filterToDate}
+        dateFilterLabel={mode === 'overview' ? 'Ngày khởi hành' : 'Ngày đến'}
         onFilterFromDateChange={setFilterFromDate}
         onFilterToDateChange={setFilterToDate}
         vendorCodeOptions={vendorCodeOptions}
@@ -395,6 +398,8 @@ export default function WarehouseIncomingPage({
         ) : (
           <IncomingTripTable
             trips={displayTrips}
+            columnFilters={columnFilters}
+            onColumnFilterChange={(column, value) => setColumnFilters((current) => ({ ...current, [column]: value }))}
             emptyText={emptyHint || emptyText}
             showOriginColumn
             canDelete={actions.canDelete}

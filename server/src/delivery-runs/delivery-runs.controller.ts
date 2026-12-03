@@ -1,4 +1,4 @@
-import { Body, Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequireRoles } from '../auth/decorators/require-roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -46,8 +46,12 @@ export class DeliveryRunsController {
   create(@Body() dto: CreateDeliveryRunDto, @CurrentUser() user: UserEntity) { return this.runs.create(dto, user); }
 
   @Patch(':id')
-  @RequireRoles(...dispatch)
+  @RequireRoles(...dispatch, Roles.ACCOUNTANT)
   update(@Param('id') id: string, @Body() dto: UpdateDeliveryRunDto, @CurrentUser() user: UserEntity) { return this.runs.update(id, dto, user); }
+
+  @Delete(':id')
+  @RequireRoles(Roles.DIRECTOR)
+  remove(@Param('id') id: string, @CurrentUser() user: UserEntity) { return this.runs.remove(id, user); }
 
   @Post(':id/tasks')
   @RequireRoles(...loading)
@@ -64,6 +68,18 @@ export class DeliveryRunsController {
   @Post(':id/expenses')
   @RequireRoles(...dispatch, Roles.ACCOUNTANT)
   expense(@Param('id') id: string, @Body() dto: CreateDeliveryRunExpenseDto, @CurrentUser() user: UserEntity) { return this.runs.addExpense(id, dto, user); }
+
+  @Patch(':id/expenses/:expenseId')
+  @RequireRoles(...dispatch, Roles.ACCOUNTANT)
+  updateExpense(@Param('id') id: string, @Param('expenseId') expenseId: string, @Body() dto: CreateDeliveryRunExpenseDto, @CurrentUser() user: UserEntity) {
+    return this.runs.changeExpense(id, expenseId, dto, user);
+  }
+
+  @Delete(':id/expenses/:expenseId')
+  @RequireRoles(...dispatch, Roles.ACCOUNTANT)
+  removeExpense(@Param('id') id: string, @Param('expenseId') expenseId: string, @CurrentUser() user: UserEntity) {
+    return this.runs.changeExpense(id, expenseId, null, user);
+  }
 
   @Post(':id/expenses/:expenseId/proposal')
   @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)

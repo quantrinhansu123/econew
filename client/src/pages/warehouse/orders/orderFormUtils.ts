@@ -1,6 +1,6 @@
 import type { HubSummary, PaymentType, WaybillDetail } from './types';
 import { emptyOrderForm, normalizeDeliveryMethod } from './orderFormData';
-import type { BillListItem, NewOrderFormState } from './orderFormTypes';
+import type { BillListItem, CargoItem, CargoItemForm, NewOrderFormState } from './orderFormTypes';
 import { formatAmountInputFromNumber, parseAmountInput } from '../../../lib/formatMoney';
 import { canonicalProvinceLabel, extractProvinceFromAddress } from '../../../lib/vietnamProvince';
 import { extractVietnamAddressParts } from '../../../lib/vietnamAddressParts';
@@ -22,6 +22,25 @@ export function parseDecimalNumber(value: unknown): number {
   const fractionPart = decimalIndex >= 0 ? unsigned.slice(decimalIndex + 1).replace(/[.,]/g, '') : '';
   const parsed = Number(`${negative ? '-' : ''}${integerPart}${fractionPart ? `.${fractionPart}` : ''}`);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function cargoFromForm(items: CargoItemForm[]): CargoItem[] {
+  return items.map((item) => ({ code: item.code.trim(), package_count: Number(item.packageCount),
+    ...(item.weight.trim() ? { weight: parseDecimalNumber(item.weight) } : {}),
+    ...(item.volumeM3.trim() ? { volume_m3: parseDecimalNumber(item.volumeM3) } : {}),
+  }));
+}
+
+export function applyCargoFormTotals(form: NewOrderFormState): NewOrderFormState {
+  if (!form.cargoItems?.length) return form;
+  const items = cargoFromForm(form.cargoItems);
+  return {
+    ...form,
+    soKien: String(items.reduce((sum, item) => sum + (Number.isInteger(item.package_count) && item.package_count > 0 ? item.package_count : 0), 0)),
+    ...(items.every((item) => item.weight != null) ? { klKg: String(Number(items.reduce((sum, item) => sum + item.weight!, 0).toFixed(3))) } : {}),
+    ...(items.every((item) => item.volume_m3 != null) ? { m3: String(Number(items.reduce((sum, item) => sum + item.volume_m3!, 0).toFixed(2))) } : {}),
+    noiDung: items.filter((item) => item.code).map((item) => `${item.code} · ${item.package_count} kiện`).join('\n'),
+  };
 }
 
 /** Tiền VN: chỉ lấy chữ số, bỏ dấu chấm ngàn */
@@ -182,6 +201,10 @@ export function validateNewOrderForm(form: NewOrderFormState, _volumetricWeight:
   if (!form.originHubId) return 'Chọn HUB gửi.';
   if (!form.destHubId) return 'Chọn HUB đến.';
   if (form.originHubId === form.destHubId) return 'HUB gửi và HUB đến không được trùng.';
+  const items = form.cargoItems ?? [];
+  if (items.some((item) => !item.code.trim() || /[|\r\n]/.test(item.code) || !/^\d+$/.test(item.packageCount) || Number(item.packageCount) < 1)) return 'Mỗi dòng hàng cần có mã / tên và số kiện là số nguyên dương.';
+  if (new Set(items.map((item) => item.code.trim().toUpperCase())).size !== items.length) return 'Mỗi mã hàng chỉ xuất hiện một lần trên bill.';
+  if (items.some((item) => [item.weight, item.volumeM3].some((value) => value.trim() && !/^\d+(?:[.,]\d+)?$/.test(value.trim())))) return 'Kg và m³ phải là số từ 0 trở lên hoặc để trống.';
   return '';
 }
 
@@ -365,7 +388,10 @@ function waybillToOrderFormBase(waybill: WaybillDetail, hubs: HubSummary[]): New
     cod: formatDonGia(String(waybill.cod_amount ?? '0')),
     giamGia: formatDonGia(String(parseNoteField(note, 'phu_phi') || parseNoteField(note, 'giamGia') || '0')),
     phuongThuc: phuongThucFromWaybill(waybill),
-    noiDung: parseNoteField(note, 'content'),
+    noiDung: waybill.noi_dung || parseNoteField(note, 'content'),
+    cargoItems: waybill.cargo_items?.length ? waybill.cargo_items.map((item) => ({
+      code: item.code, packageCount: String(item.package_count), weight: String(item.weight ?? ''), volumeM3: String(item.volume_m3 ?? ''),
+    })) : undefined,
     ghiChu: userNoteFromStoredNote(note),
     specialGoods: specialGoodsFromWaybillNote(note),
     billImages: parseWaybillImages(waybill.delivery_photo_url),
@@ -485,6 +511,7 @@ function resolveUnitPrice(waybill: WaybillDetail, billingUnit: string): number {
 }
 
 export function buildCreatePayload(form: NewOrderFormState, volumetricWeight: number) {
+  form = applyCargoFormTotals(form);
   const paymentType = paymentTypeFromForm(form);
   const freight = calcCuocChinhAmount(form);
   const cod = parseMoneyAmount(form.cod);
@@ -533,6 +560,7 @@ export function buildCreatePayload(form: NewOrderFormState, volumetricWeight: nu
     sent_date: form.ngayDi || undefined,
     delivery_photo_url: joinWaybillImages(form.billImages) || undefined,
     noi_dung: form.noiDung.trim() || undefined,
+    cargo_items: form.cargoItems ? cargoFromForm(form.cargoItems) : undefined,
     note: [
       form.maKh && `ma_kh=${form.maKh}`,
       form.noiDung && `content=${form.noiDung}`,

@@ -3,6 +3,7 @@ import type { IncomingTrip } from './types';
 import {
   collectPlateOptions,
   collectVendorCodeOptions,
+  filterTripsByDateRange,
   filterTripsByVendorCode,
   formatTripDepartureDate,
   getTripPaidAmount,
@@ -16,6 +17,15 @@ import {
 } from './incomingTripUtils';
 
 describe('incoming trip summary', () => {
+  it('filters overview by the displayed Vietnam departure day, preserving arrival filtering on the arrivals page', () => {
+    const trips: IncomingTrip[] = [
+      { id: 1, departure_time: '2026-11-30T16:30:00Z', expected_arrival_time: '2026-12-03T12:00:00Z' },
+      { id: 2, departure_time: '2026-11-30T18:30:00Z', expected_arrival_time: '2026-12-04T12:00:00Z' },
+    ];
+    expect(formatTripDepartureDate(trips[1]).day).toBe('01/12/2026');
+    expect(filterTripsByDateRange(trips, '2026-12-01', '2026-12-03')).toEqual([trips[1]]);
+    expect(filterTripsByDateRange(trips, '2026-12-01', '2026-12-03', 'arrival')).toEqual([trips[0]]);
+  });
   it('counts only departed/in-transit trips as expected arrivals', () => {
     const trips: IncomingTrip[] = [
       { id: 1, status: 'PLANNED' },

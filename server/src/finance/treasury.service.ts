@@ -112,6 +112,12 @@ export class TreasuryService {
       if (request.requester_id !== user.id && !isDirector(user.role_mask)) throw new ForbiddenException('Chỉ người lập hoặc giám đốc được gửi lại đề nghị');
       this.assertHub(request.hub_id, user);
       if (request.status !== 'REJECTED') throw new ConflictException('Chỉ được gửi lại đề nghị đã bị từ chối');
+      if (request.source_type === 'DELIVERY_RUN_EXPENSE') {
+        const [expense] = await manager.query(`SELECT e.id FROM delivery_run_expenses e JOIN delivery_runs r ON r.id = e.run_id
+          WHERE e.id = $1 AND e.run_id = $2 AND e.payment_request_id = $3 AND r.deleted_at IS NULL`,
+        [request.source_data?.expense_id, request.source_ref, request.id]);
+        if (!expense) throw new ConflictException('Khoản chi nguồn đã thay đổi hoặc bị xóa. Vui lòng tạo đề nghị mới từ chuyến');
+      }
       if (!dto.cost_category?.trim()) throw new BadRequestException('Vui lòng chọn mục hạch toán');
       if (request.source_type === 'TRIP_EXPENSE' && dto.cost_category.trim().length > 100) throw new BadRequestException('Mục hạch toán chi phí chuyến tối đa 100 ký tự');
       if (dto.amount !== undefined && dto.amount !== Number(request.amount)) {

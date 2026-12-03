@@ -25,6 +25,7 @@ interface Props {
   onFilterOpen?: () => void;
   onSortChange?: (columnId: InventoryColumnId, direction: AllOrdersSortDirection) => void;
   grouped?: boolean;
+  vatToggle?: { checked: boolean; disabled: boolean; count: number; onChange: (checked: boolean) => void };
 }
 
 function ColumnFilterLabel({
@@ -159,6 +160,7 @@ export default function AllOrdersTableHeader({
   onSortChange,
   onFilterOpen,
   grouped = true,
+  vatToggle,
 }: Props) {
   if (!grouped) {
     return (
@@ -256,7 +258,12 @@ export default function AllOrdersTableHeader({
               col.headerClass,
             )}
           >
-            <ColumnFilterLabel column={col} options={filterOptions[col.id] || []} value={filterValues[col.id] || ''} onChange={onFilterChange} sort={sort} onSortChange={onSortChange} onFilterOpen={onFilterOpen} />
+            <div className="flex items-center gap-1">
+              {col.id === 'vat' && vatToggle && <input type="checkbox" checked={vatToggle.checked} disabled={vatToggle.disabled}
+                aria-label={`VAT cho ${vatToggle.count} đơn theo bộ lọc`} title={`VAT cho ${vatToggle.count} đơn theo bộ lọc`}
+                onChange={(event) => vatToggle.onChange(event.target.checked)} className="size-4 shrink-0 accent-primary" />}
+              <ColumnFilterLabel column={col} options={filterOptions[col.id] || []} value={filterValues[col.id] || ''} onChange={onFilterChange} sort={sort} onSortChange={onSortChange} onFilterOpen={onFilterOpen} />
+            </div>
           </th>
         ))}
       </tr>

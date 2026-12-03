@@ -1,3 +1,5 @@
+import type { CargoItem } from '../orders/orderFormTypes';
+
 export type WaybillInventoryStatus = 'RECEIVED' | 'IN_WAREHOUSE' | 'MANIFEST_CLOSED' | 'AT_DEST_HUB' | 'OUT_FOR_DELIVERY' | string;
 export type PaymentType = 'PP' | 'CC' | 'COD' | string;
 export type PriorityLevel = 'HIGH' | 'NORMAL' | 'LOW' | 'URGENT' | string;
@@ -37,6 +39,8 @@ export interface InventoryTripHistoryItem {
 }
 
 export interface WaybillInventoryItem {
+  cargo_items?: CargoItem[] | null;
+  remaining_cargo_items?: CargoItem[];
   id: string | number;
   order_id?: string | number | null;
   order_code?: string | null;

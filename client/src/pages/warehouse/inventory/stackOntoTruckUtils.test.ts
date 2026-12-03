@@ -58,6 +58,16 @@ describe('stack-onto-truck expected arrival', () => {
 });
 
 describe('stack-onto-truck request payload', () => {
+  it('starts with every remaining code selected and sends only the quantities still checked', () => {
+    const [row] = buildStackFormRows([{ id: '1', remaining_packages: 8, remaining_cargo_items: [
+      { code: 'A', package_count: 5 }, { code: 'B', package_count: 3 },
+    ] } as WaybillInventoryItem]);
+    expect(row.cargo?.every((item) => item.selected)).toBe(true);
+    const payload = buildStackOntoTruckPayload([{ ...row, package_count: '2', cargo: [
+      { ...row.cargo![0], count: '2' }, { ...row.cargo![1], selected: false },
+    ] }], { truck_id: '9', nha_xe: '', vendor_id: '', vendor_cost: '', driver_name: '', driver_phone: '', departure_time: '' });
+    expect(payload.items[0]).toMatchObject({ package_count: 2, cargo_items: [{ code: 'A', package_count: 2 }] });
+  });
   it('puts vendor data at the request root and keeps line items route-only', () => {
     const rows: StackOntoTruckFormRow[] = [{
       waybill_id: 'waybill-1',

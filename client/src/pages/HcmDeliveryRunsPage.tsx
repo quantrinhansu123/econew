@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Loader2, Pencil, Plus, Printer, RefreshCw, Truck, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Pencil, Plus, Printer, RefreshCw, Trash2, Truck, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { getStoredAuthUser } from '../lib/authUser';
 import { defaultExpenseCategoryNames, loadExpenseCategoryNames } from '../lib/expenseCategories';
 import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmountInput } from '../lib/formatMoney';
 import DeliveryDispatchManifestDialog from './delivery/last-mile/dialogs/DeliveryDispatchManifestDialog';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
+import HcmRunCreateForm, { type RunOptions } from './delivery/hcm-runs/HcmRunCreateForm';
+import { RowActionsMenu, RowActionsMenuItem } from '../components/ui/RowActionsMenu';
 
 interface Run {
   id: string;
@@ -18,6 +20,9 @@ interface Run {
   vendor_name?: string;
   planned_departure_at: string;
   departed_at?: string;
+  loading_started_at?: string;
+  delivered_count?: number;
+  failed_count?: number;
   bill_count?: number;
   package_count?: number;
   total_amount?: number;
@@ -54,14 +59,13 @@ interface RunDetails extends Run { tasks: RunTask[]; expenses: RunExpense[] }
 interface PaymentTarget { run: Run; expense?: RunExpense | null }
 interface Page<T> { items: T[]; has_more: boolean }
 interface Option { id: string; label: string }
-interface RunOptions { trucks: Option[]; drivers: Option[]; vendors: Option[] }
 
 const inputClass = 'h-9 w-full rounded-lg border border-border bg-white px-2.5 text-sm outline-none focus:border-primary';
 const buttonClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-white px-3 text-sm font-bold hover:bg-muted disabled:opacity-50';
 const primaryClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-bold text-white disabled:opacity-50';
 const dateTime = (date: string) => new Date(date).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' });
-const localDateTime = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 16);
 const requestStatus: Record<string, string> = { PENDING_TREASURY: 'Chờ duyệt chi', PENDING_TREASURY_REVIEW: 'Chờ duyệt chi lại', APPROVED: 'Đã thanh toán', REJECTED: 'Từ chối' };
+const canEditExpense = (expense: RunExpense) => !expense.journal_entry_id && (!expense.request_code || expense.proposal_status === 'REJECTED');
 
 function useRunData<T>(path: string | null, revision: number) {
   const [state, setState] = useState<{ data?: T; error?: string; loading?: boolean }>({});
@@ -84,6 +88,7 @@ export default function HcmDeliveryRunsPage() {
   const runId = params.get('run') || '';
   const role = Number(getStoredAuthUser()?.role_mask ?? 0);
   const manage = Boolean(role & (8 | 32 | 64));
+  const director = Boolean(role & 64);
   const load = manage || Boolean(role & (1 | 2));
   const finance = Boolean(role & (16 | 32 | 64));
   const viewCosts = finance || Boolean(role & 128);
@@ -101,6 +106,7 @@ export default function HcmDeliveryRunsPage() {
   const [loadedSelection, setLoadedSelection] = useState<string[]>([]);
   const [creating, setCreating] = useState(() => manage && readySelection.length > 0);
   const [editingRun, setEditingRun] = useState<RunDetails | null>(null);
+  const [editingExpense, setEditingExpense] = useState<string | null>(null);
   const readySection = useRef<HTMLElement>(null);
   const createSection = useRef<HTMLElement>(null);
   const [printing, setPrinting] = useState(false);
@@ -115,7 +121,7 @@ export default function HcmDeliveryRunsPage() {
   const open = useRunData<Pick<Run, 'id' | 'license_plate' | 'driver_name'>[]>(load ? '/delivery-runs/open' : null, revision);
   const selected = useRunData<RunDetails>(runId ? `/delivery-runs/${encodeURIComponent(runId)}` : null, revision);
   const ready = useRunData<Page<RunTask>>(load ? `/delivery-runs/ready?page=${readyPage}&q=${encodeURIComponent(submittedSearch)}&status=${readyStatus}` : null, revision);
-  const options = useRunData<RunOptions>(creating || editingRun ? '/delivery-runs/options' : null, 0);
+  const options = useRunData<RunOptions>(creating || (manage && editingRun) ? '/delivery-runs/options' : null, 0);
   const run = selected.data?.id === runId ? selected.data : undefined;
   const openRuns = open.data || [];
   const addableRuns = [...(manage && run?.departed_at ? [run] : []), ...openRuns.filter((item) => !(run?.departed_at && item.id === run.id))];
@@ -133,6 +139,7 @@ export default function HcmDeliveryRunsPage() {
     setLoadedCounts({});
     setTargetRun(id);
     setEditingRun(null);
+    setEditingExpense(null);
     setPaymentTarget(null);
     setActionError('');
     setParams(id ? { run: id } : {}, { replace });
@@ -190,7 +197,7 @@ export default function HcmDeliveryRunsPage() {
   );
   const canEditQuantities = Boolean(load && run && !run.departed_at);
   const canChangeTasks = Boolean(run && (canEditQuantities || manage));
-  const releasableKeys = run?.tasks.filter((task) => !run.departed_at || ['OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED'].includes(task.delivery_status ?? '')).map((task) => task.task_key) ?? [];
+  const releasableKeys = run?.tasks.filter((task) => !run.departed_at || task.delivery_status === 'OUT_FOR_DELIVERY').map((task) => task.task_key) ?? [];
   const selectedReleases = loadedSelection.filter((key) => releasableKeys.includes(key));
   const toggle = (keys: string[], id: string) => keys.includes(id) ? keys.filter((key) => key !== id) : [...keys, id];
   const readyItems = ready.data?.items ?? [];
@@ -229,9 +236,18 @@ export default function HcmDeliveryRunsPage() {
     if (!run?.departed_at) { updateTasks(true, keys); return; }
     setConfirm({
       title: 'Nhả đơn khỏi chuyến đã bàn giao',
-      message: `Nhả ${keys.length} dòng khỏi bảng kê. Hàng đang giao sẽ về danh sách chờ xếp xe. Kết quả đã báo phát vẫn được giữ.`,
+      message: `Nhả ${keys.length} dòng khỏi bảng kê và trả hàng về danh sách chờ xếp xe.`,
       confirmLabel: 'Nhả đơn', onConfirm: () => { setConfirm(null); updateTasks(true, keys); },
     });
+  }
+
+  function deleteRun(item: Run) {
+    setConfirm({ title: `Xóa chuyến HCM #${item.id}`, message: 'Toàn bộ đơn trên chuyến sẽ được trả về danh sách chờ xếp xe.',
+      confirmLabel: 'Xóa chuyến', danger: true, onConfirm: () => mutate(async () => {
+        await apiRequest(`/delivery-runs/${item.id}`, { method: 'DELETE' });
+        if (runId === item.id) selectRun('');
+        setRunPage(1);
+      }, 'Đã xóa chuyến và nhả toàn bộ đơn.') });
   }
 
   return <div className="space-y-3 p-1">
@@ -247,7 +263,7 @@ export default function HcmDeliveryRunsPage() {
     {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
     {creating && <section ref={createSection} className="rounded-2xl border bg-white p-4">
       <LoadingNote state={options} />
-      {options.data && <CreateRunForm options={options.data} busy={busy || readySelection.length > 100} selectedCount={readySelection.length} onSubmit={(body) => void mutate(async () => {
+      {options.data && <HcmRunCreateForm options={options.data} busy={busy || readySelection.length > 100} selectedCount={readySelection.length} onSubmit={(body) => void mutate(async () => {
         const quantities = quantitiesFor(readySelection, readyCounts, readyItems);
         const created = await apiRequest<{ id: string }>('/delivery-runs', { method: 'POST', body: { ...body, task_keys: readySelection, quantities } });
         setSelectedTasks({});
@@ -261,12 +277,14 @@ export default function HcmDeliveryRunsPage() {
       <h2 className="border-b px-4 py-3 text-sm font-black">Tất cả chuyến xe HCM</h2>
       <LoadingNote state={history} />
       {history.data && <><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm">
-        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế', 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
+        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế', 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
         <tbody className="divide-y">{history.data.items.map((item) => <tr key={item.id} className={runId === item.id ? 'bg-primary/5' : undefined}>
           <td className="px-3 py-2"><button onClick={() => selectRun(item.id)} className="font-black text-primary underline">HCM #{item.id}</button></td>
           <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}<span className="block text-xs font-normal text-muted-foreground">{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
           <td className="px-3 py-2">{dateTime(item.planned_departure_at)}</td><td className="px-3 py-2">{item.bill_count} · {item.package_count}</td>
-          <td className="px-3 py-2">{item.departed_at ? 'Đã bàn giao' : 'Đang xếp xe'}</td>
+          <td className="px-3 py-2">{item.departed_at ? 'Đã bàn giao' : item.loading_started_at ? 'Đang xếp xe' : 'Lập kế hoạch'}
+            {item.departed_at && <span className="block text-xs text-muted-foreground">Thành công {item.delivered_count ?? 0} · Không thành công {item.failed_count ?? 0}</span>}
+          </td>
           {viewCosts && <>
             <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatMoney(item.total_amount ?? 0)} · {formatMoney(item.paid_amount ?? 0)}</td>
             <td className="px-3 py-2 tabular-nums whitespace-nowrap">{item.freight ? formatMoney(item.freight.amount) : '—'}</td>
@@ -277,6 +295,8 @@ export default function HcmDeliveryRunsPage() {
                 </div>}
             </td>
           </>}
+          {director && <td className="px-3 py-2"><button type="button" className={`${buttonClass} text-red-700`} aria-label={`Xóa chuyến HCM #${item.id}`}
+            title="Xóa chuyến" disabled={busy} onClick={() => deleteRun(item)}><Trash2 size={15} /></button></td>}
         </tr>)}</tbody>
       </table></div>
       {!history.data.items.length && <p className="p-4 text-sm text-muted-foreground">Chưa có chuyến giao HCM.</p>}
@@ -288,17 +308,18 @@ export default function HcmDeliveryRunsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-black">HCM #{run.id} · {run.license_plate} · {run.driver_name} · {run.tasks.reduce((sum, task) => sum + task.package_count, 0)} kiện</h2>
           <div className="flex flex-wrap gap-2">
-            {manage && <button className={buttonClass} disabled={busy} onClick={() => setEditingRun(editingRun ? null : run)}><Pencil size={15} /> Sửa chuyến</button>}
+            {(manage || (finance && run.assignment_type === 'PARTNER')) && <button className={buttonClass} disabled={busy} onClick={() => setEditingRun(editingRun ? null : run)}><Pencil size={15} /> Sửa chuyến</button>}
             {canChangeTasks && selectedReleases.length > 0 && <button className={buttonClass} disabled={busy} onClick={() => releaseTasks(selectedReleases)}>Nhả {selectedReleases.length} dòng</button>}
             {canChangeTasks && <button className={buttonClass} onClick={() => { setTargetRun(run.id); showReadyTasks(); }}><Plus size={15} /> Thêm đơn vào chuyến</button>}
             <button className={buttonClass} disabled={!run.tasks.length} onClick={() => setPrinting(true)}><Printer size={15} /> In bảng kê</button>
-            {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0} onClick={() => setConfirm({
+            {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0 || run.tasks.some((task) => ['IN_TRANSIT', 'DEPARTED'].includes(task.delivery_status ?? ''))} onClick={() => setConfirm({
               title: 'Bàn giao chuyến xe', message: `Bàn giao ${run.tasks.length} dòng hàng cho ${run.driver_name}?`,
               confirmLabel: 'Bàn giao', onConfirm: () => { setConfirm(null); return mutate(() => apiRequest(`/delivery-runs/${run.id}/handover`, { method: 'PATCH' }), 'Đã bàn giao chuyến.'); },
             })}><Truck size={15} /> Bàn giao</button>}
           </div>
         </div>
-        {editingRun?.id === run.id && <EditRunForm run={editingRun} drivers={options.data?.drivers ?? []} canEditFreight={viewCosts} busy={busy}
+        {editingRun?.id === run.id && <EditRunForm run={editingRun} drivers={options.data?.drivers ?? []} canEditDriver={manage}
+          canEditFreight={finance && (run.assignment_type === 'PARTNER' || run.expenses.some(({ kind }) => kind === 'FREIGHT'))} busy={busy}
           onCancel={() => setEditingRun(null)} onSave={(body) => void mutate(async () => {
             await apiRequest(`/delivery-runs/${run.id}`, { method: 'PATCH', body });
             setEditingRun(null);
@@ -312,12 +333,28 @@ export default function HcmDeliveryRunsPage() {
         {canEditQuantities && unsavedCounts.length > 0 && <p role="status" className="text-sm text-amber-700">Lưu số kiện đã sửa trước khi bàn giao.</p>}
         {!run.tasks.length && <p className="text-sm text-muted-foreground">Chuyến chưa có hàng.</p>}
         {(viewCosts || manage) && <div className="space-y-3 border-t pt-3">
-          <h3 className="text-sm font-black">Chi phí chuyến</h3>
-          {run.expenses.map((expense) => <div key={expense.id} className="flex flex-wrap items-center gap-3 border-b py-2 text-sm">
+          {run.expenses.filter(({ kind }) => kind === 'FREIGHT').map((expense) => <div key={expense.id} className="flex flex-wrap items-center gap-3 border-b py-2 text-sm">
             <span className="font-bold">{expenseKinds[expense.kind]}</span><span>{formatMoney(expense.amount)}</span><span>{expense.note}</span>
             <ExpensePaymentStatus expense={expense} onPropose={finance ? () => openPayment({ run, expense }) : undefined} busy={busy} />
           </div>)}
-          {(manage || finance) && <ExpenseForm busy={busy} onSubmit={(body) => mutate(() => apiRequest(`/delivery-runs/${run.id}/expenses`, { method: 'POST', body }), 'Đã ghi chi phí chuyến.')} />}
+          <h3 className="text-sm font-black">Chi phí phát sinh</h3>
+          {run.expenses.filter(({ kind }) => kind !== 'FREIGHT').map((expense) => <div key={expense.id} className="border-b py-2 text-sm">
+            {editingExpense === expense.id ? <ExpenseForm expense={expense} busy={busy} onCancel={() => setEditingExpense(null)} onSubmit={(body) => mutate(async () => {
+              await apiRequest(`/delivery-runs/${run.id}/expenses/${expense.id}`, { method: 'PATCH', body });
+              setEditingExpense(null);
+            }, 'Đã sửa chi phí phát sinh.')} /> : <div className="flex flex-wrap items-center gap-3">
+              <span className="font-bold">{expenseKinds[expense.kind]}</span><span>{formatMoney(expense.amount)}</span><span>{expense.note}</span>
+              <ExpensePaymentStatus expense={expense} onPropose={finance ? () => openPayment({ run, expense }) : undefined} busy={busy} />
+              {(manage || finance) && canEditExpense(expense) && <RowActionsMenu label={`Sửa hoặc bỏ ${expenseKinds[expense.kind]}`}>
+                <RowActionsMenuItem icon={<Pencil size={14} />} label="Sửa chi phí" tone="primary" disabled={busy} onClick={() => setEditingExpense(expense.id)} />
+                <RowActionsMenuItem icon={<Trash2 size={14} />} label="Bỏ chi phí" tone="danger" disabled={busy} onClick={() => setConfirm({
+                  title: 'Bỏ chi phí phát sinh', message: `Bỏ khoản ${expenseKinds[expense.kind]} ${formatMoney(expense.amount)} khỏi chuyến?`,
+                  confirmLabel: 'Bỏ chi phí', danger: true, onConfirm: () => mutate(() => apiRequest(`/delivery-runs/${run.id}/expenses/${expense.id}`, { method: 'DELETE' }), 'Đã bỏ chi phí phát sinh.'),
+                })} />
+              </RowActionsMenu>}
+            </div>}
+          </div>)}
+          {(manage || finance) && <ExpenseForm key={`${run.id}-${revision}`} busy={busy} onSubmit={(body) => mutate(() => apiRequest(`/delivery-runs/${run.id}/expenses`, { method: 'POST', body }), 'Đã ghi chi phí chuyến.')} />}
         </div>}
       </>}
     </section>}
@@ -477,6 +514,7 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
 }
 
 function TaskDeliveryStatus({ task }: { task: RunTask }) {
+  if (task.delivery_status === 'IN_TRANSIT' || task.delivery_status === 'DEPARTED') return <span>Xe đường trục đang chạy</span>;
   if (task.delivery_status === 'DELIVERED') return <span className="font-semibold text-emerald-700">Giao thành công</span>;
   if (task.delivery_status === 'RETURNED') return <div className="min-w-36 max-w-72 text-red-700">
     <span className="font-semibold">Giao không thành công</span>
@@ -487,24 +525,24 @@ function TaskDeliveryStatus({ task }: { task: RunTask }) {
   return <span className="text-muted-foreground">—</span>;
 }
 
-function EditRunForm({ run, drivers, canEditFreight, busy, onCancel, onSave }: {
-  run: RunDetails; drivers: Option[]; canEditFreight: boolean; busy: boolean; onCancel: () => void;
+function EditRunForm({ run, drivers, canEditDriver, canEditFreight, busy, onCancel, onSave }: {
+  run: RunDetails; drivers: Option[]; canEditDriver: boolean; canEditFreight: boolean; busy: boolean; onCancel: () => void;
   onSave: (body: { driver_name?: string; driver_id?: string | null; freight?: number }) => void;
 }) {
   const freightExpense = run.expenses.find((expense) => expense.kind === 'FREIGHT');
-  const freightLocked = Boolean(freightExpense?.payment_request_id || freightExpense?.journal_entry_id || freightExpense?.request_code);
+  const freightLocked = Boolean(freightExpense && !canEditExpense(freightExpense));
   const initialFreight = formatAmountInputFromNumber(freightExpense?.amount ?? 0);
   const [name, setName] = useState(run.driver_name);
   const [driverId, setDriverId] = useState(run.driver_id || '');
   const [freight, setFreight] = useState(initialFreight);
-  const driverChanged = name.trim() !== run.driver_name || driverId !== (run.driver_id || '');
+  const driverChanged = canEditDriver && (name.trim() !== run.driver_name || driverId !== (run.driver_id || ''));
   const freightChanged = canEditFreight && !freightLocked && freight !== initialFreight
     && parseAmountInput(freight) !== Number(freightExpense?.amount ?? 0);
   return <form className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-muted/20 p-3" onSubmit={(event) => {
     event.preventDefault();
     onSave({ ...(driverChanged ? { driver_name: name.trim(), driver_id: driverId || null } : {}), ...(freightChanged ? { freight: parseAmountInput(freight) } : {}) });
   }}>
-    {run.assignment_type === 'INTERNAL' && <label className="text-xs font-bold">Tài xế nội bộ
+    {canEditDriver && run.assignment_type === 'INTERNAL' && <label className="text-xs font-bold">Tài xế nội bộ
       <select className={inputClass} value={driverId} onChange={(event) => {
         setDriverId(event.target.value);
         const driver = drivers.find((item) => item.id === event.target.value);
@@ -515,7 +553,7 @@ function EditRunForm({ run, drivers, canEditFreight, busy, onCancel, onSave }: {
         {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.label}</option>)}
       </select>
     </label>}
-    <label className="text-xs font-bold">Tên tài xế<input className={inputClass} value={name} required maxLength={255} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
+    {canEditDriver && <label className="text-xs font-bold">Tên tài xế<input className={inputClass} value={name} required maxLength={255} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>}
     {canEditFreight && <label className="text-xs font-bold">Cước chuyến (đ)
       <input className={inputClass} value={freight} inputMode="numeric" placeholder="0" disabled={busy || freightLocked}
         onChange={(event) => setFreight(formatAmountInput(event.target.value))} />
@@ -526,42 +564,16 @@ function EditRunForm({ run, drivers, canEditFreight, busy, onCancel, onSave }: {
   </form>;
 }
 
-function CreateRunForm({ options, busy, selectedCount, onSubmit }: { options: RunOptions; busy: boolean; selectedCount: number; onSubmit: (data: Record<string, unknown>) => void }) {
-  const [kind, setKind] = useState('INTERNAL');
-  const [freight, setFreight] = useState('');
-  const [truck, setTruck] = useState('');
-  const [driver, setDriver] = useState('');
-  const internal = kind === 'INTERNAL';
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    onSubmit({ assignment_type: kind, truck_id: internal && truck ? truck : undefined,
-      driver_id: internal && driver ? driver : undefined, vendor_id: internal ? undefined : values.get('vendor'),
-      driver_name: values.get('driver_name') || undefined, license_plate: values.get('license_plate') || undefined,
-      planned_departure_at: `${values.get('departure')}:00+07:00`, freight: internal ? undefined : parseAmountInput(freight) });
-  }
-  return <form onSubmit={submit} className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
-    <label className="text-xs font-bold">Loại xe<select className={inputClass} value={kind} onChange={(event) => setKind(event.target.value)}><option value="INTERNAL">Nội bộ</option><option value="PARTNER">Đối tác</option></select></label>
-    {internal ? <><label className="text-xs font-bold">Xe nội bộ<select className={inputClass} value={truck} onChange={(event) => setTruck(event.target.value)}><option value="">Nhập biển số</option>{options.trucks.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
-      <label className="text-xs font-bold">Tài xế nội bộ<select className={inputClass} value={driver} onChange={(event) => setDriver(event.target.value)}><option value="">Nhập tên tài xế</option>{options.drivers.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label></>
-      : <label className="text-xs font-bold">Nhà cung cấp<select className={inputClass} name="vendor" required><option value="">Chọn đối tác</option>{options.vendors.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>}
-    {(!internal || !truck) && <label className="text-xs font-bold">Biển số<input className={inputClass} required name="license_plate" maxLength={32} /></label>}
-    {(!internal || !driver) && <label className="text-xs font-bold">Tài xế<input className={inputClass} required name="driver_name" maxLength={255} /></label>}
-    <label className="text-xs font-bold">Giờ đi dự kiến<input className={inputClass} type="datetime-local" name="departure" defaultValue={localDateTime()} required /></label>
-    {!internal && <label className="text-xs font-bold">Cước đối tác (đ)<input className={inputClass} value={freight} onChange={(event) => setFreight(formatAmountInput(event.target.value))} inputMode="numeric" /></label>}
-    <button className={primaryClass} disabled={busy}>Tạo chuyến{selectedCount > 0 ? ` · ${selectedCount} dòng` : ''}</button>
-  </form>;
-}
-
-function ExpenseForm({ busy, onSubmit }: { busy: boolean; onSubmit: (body: Record<string, unknown>) => Promise<void> }) {
-  const [amount, setAmount] = useState('');
+function ExpenseForm({ expense, busy, onCancel, onSubmit }: { expense?: RunExpense; busy: boolean; onCancel?: () => void; onSubmit: (body: Record<string, unknown>) => Promise<void> }) {
+  const [amount, setAmount] = useState(() => expense ? formatAmountInputFromNumber(expense.amount) : '');
   return <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
     event.preventDefault(); const form = new FormData(event.currentTarget);
     void onSubmit({ kind: form.get('kind'), amount: parseAmountInput(amount), note: form.get('note') });
   }}>
-    <label className="text-xs font-bold">Loại chi phí<select name="kind" className={inputClass}>{Object.entries(expenseKinds).filter(([key]) => key !== 'FREIGHT').map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
+    <label className="text-xs font-bold">Loại chi phí<select name="kind" className={inputClass} defaultValue={expense?.kind}>{Object.entries(expenseKinds).filter(([key]) => key !== 'FREIGHT').map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
     <label className="text-xs font-bold">Số tiền (đ)<input className={inputClass} required inputMode="numeric" value={amount} onChange={(event) => setAmount(formatAmountInput(event.target.value))} /></label>
-    <label className="text-xs font-bold">Ghi chú<input className={inputClass} name="note" maxLength={1000} /></label>
-    <button className={buttonClass} disabled={busy || !parseAmountInput(amount)}>Thêm chi phí</button>
+    <label className="text-xs font-bold">Ghi chú<input className={inputClass} name="note" maxLength={1000} defaultValue={expense?.note} /></label>
+    <button className={buttonClass} disabled={busy || !parseAmountInput(amount)}>{expense ? 'Lưu chi phí' : 'Thêm chi phí'}</button>
+    {onCancel && <button type="button" className={buttonClass} onClick={onCancel} disabled={busy}>Hủy</button>}
   </form>;
 }

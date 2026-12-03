@@ -191,6 +191,9 @@ export class WaybillEntity {
   @Column({ type: 'varchar', length: 500, nullable: true })
   noi_dung: string | null;
 
+  @Column({ type: 'jsonb', nullable: true })
+  cargo_items: import('./cargo-items').CargoItem[] | null;
+
   @Column({ type: 'varchar', length: 128, nullable: true })
   xe_lay: string | null;
 

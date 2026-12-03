@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsDate, IsInt, IsNumber, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsDate, IsInt, IsNumber, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
+import { WaybillCargoAllocationDto } from './waybill-cargo-item.dto';
 
 export class BulkStackOntoTruckLineDto {
   @ApiProperty() @IsString() waybill_id: string;
@@ -10,6 +11,8 @@ export class BulkStackOntoTruckLineDto {
   truck_id?: string;
   @ApiPropertyOptional() @IsOptional() @IsInt() @Min(1) loading_position?: number;
   @ApiPropertyOptional() @IsOptional() @IsInt() @Min(1) package_count?: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(300) @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => WaybillCargoAllocationDto)
+  cargo_items?: WaybillCargoAllocationDto[];
   @ApiPropertyOptional({ description: 'Cước trả NCC — tùy chọn, ghi công nợ khi có giá trị' })
   @IsOptional()
   @Type(() => Number)

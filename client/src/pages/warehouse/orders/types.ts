@@ -1,3 +1,5 @@
+import type { CargoItem } from './orderFormTypes';
+
 export type WaybillStatus = 'RECEIVED' | 'IN_WAREHOUSE' | 'MANIFEST_CLOSED' | 'IN_TRANSIT' | 'AT_DEST_HUB' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'RETURNED' | 'CANCELLED' | string;
 export type PaymentType = 'PP' | 'CC' | 'COD';
 export type WarehouseIntakeMethod = 'INTERNAL' | 'VENDOR' | 'CUSTOMER_DROPOFF';
@@ -41,6 +43,7 @@ export interface WaybillDetail {
   receiver_district?: string | null;
   receiver_ward?: string | null;
   noi_dung?: string | null;
+  cargo_items?: CargoItem[] | null;
   noi_den?: string | null;
   ma_kh?: string | null;
   weight?: number | string | null;

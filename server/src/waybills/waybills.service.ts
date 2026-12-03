@@ -58,6 +58,13 @@ import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type DeliveryRunTaskRef } from '../delivery-runs/hcm-ready-tasks';
+import { cargoDescription, remainingCargo, takeCargo, type CargoAllocation, type CargoItem } from './cargo-items';
+
+const sameCargo = (left: CargoItem[], right: CargoItem[]) => left.length === right.length && left.every((item, index) => {
+  const other = right[index];
+  return item.code === other.code && item.package_count === other.package_count
+    && item.weight === other.weight && item.volume_m3 === other.volume_m3;
+});
 
 type WaybillRecord = WaybillEntity & Record<string, any>;
 type WaybillAuditValue = string | number | boolean | null;
@@ -200,6 +207,7 @@ export class WaybillsService {
   ) {}
 
   async create(dto: CreateWaybillDto, currentUser: UserEntity): Promise<WaybillRecord> {
+    dto = this.applyCargoTotals({ ...dto });
     await this.assertHubAccess(dto.origin_hub_id, currentUser);
     await this.assertActiveHub(dto.origin_hub_id);
     await this.assertActiveHub(dto.dest_hub_id);
@@ -242,6 +250,7 @@ export class WaybillsService {
       freight_amount: dto.freight_amount ?? 0,
       cc_amount: dto.cc_amount ?? 0,
       package_count: dto.package_count ?? 1,
+      cargo_items: dto.cargo_items?.length ? dto.cargo_items : null,
       note: dto.note ?? null,
       noi_dung: dto.noi_dung?.trim() || parseNoteField(dto.note, 'content') || null,
       ma_kh: parseNoteField(dto.note, 'ma_kh') || null,
@@ -394,8 +403,8 @@ export class WaybillsService {
           && (isManager(currentUser.role_mask) || hubIds.includes(waybill.dest_hub_id)));
         if (hcmWaybills.length) {
           const ids = new Set(hcmWaybills.map((waybill) => waybill.id));
-          const keys = rows.flatMap((row) => row.waybill_id && ids.has(row.waybill_id)
-            && (row.task_state === WaybillStatus.AT_DEST_HUB || row.task_state === WaybillStatus.DELIVERED)
+          const keys = rows.flatMap((row) => row.waybill_id && ids.has(row.waybill_id) && row.task_state
+            && [WaybillStatus.IN_TRANSIT, WaybillStatus.AT_DEST_HUB, WaybillStatus.DELIVERED].includes(row.task_state)
             ? [row.split_id ? `split:${row.split_id}` : `waybill:${row.waybill_id}`] : []);
           if (keys.length) {
             const ready = await findHcmReadyTasks(manager, hcmWaybills[0].dest_hub_id, keys, null, '', 0, '', [...ids]);
@@ -845,11 +854,27 @@ export class WaybillsService {
     });
   }
 
-  async update(id: string, dto: UpdateWaybillDto, currentUser: UserEntity): Promise<WaybillRecord> {
+  async update(id: string, dto: UpdateWaybillDto, currentUser: UserEntity, context?: { manager: EntityManager; keepReceipts?: boolean }): Promise<WaybillRecord> {
+    const manager = context?.manager;
+    if (!manager && dto.cargo_items !== undefined) {
+      return this.dataSource.transaction(async (transaction) => {
+        await transaction.query('SELECT id FROM waybills WHERE id = $1 FOR UPDATE', [id]);
+        return this.withManager(transaction).update(id, dto, currentUser, { manager: transaction });
+      });
+    }
     const waybill = await this.findEditable(id, currentUser);
     const auditBefore = this.buildAuditSnapshot(waybill);
     const collectionAmountBefore = this.getCollectOnDeliveryAmount(waybill);
-    const patch: UpdateWaybillDto = { ...dto };
+    const patch = this.applyCargoTotals({ ...dto });
+    if (patch.cargo_items && !sameCargo(waybill.cargo_items ?? [], patch.cargo_items)
+      && await this.splitsRepository.exists({ where: { waybill_id: id } })) {
+      throw new ConflictException('Vận đơn đã phân xe. Nhả hàng khỏi các chuyến trước khi sửa mã hàng hoặc số liệu từng mã');
+    }
+    if (patch.cargo_items === undefined && waybill.cargo_items?.length && patch.package_count !== undefined
+      && Number(patch.package_count) !== Number(waybill.package_count)) {
+      throw new BadRequestException('Sửa số kiện theo từng mã hàng');
+    }
+    if (patch.cargo_items?.length === 0 && waybill.cargo_items?.length && patch.noi_dung === undefined) patch.noi_dung = '';
     const nullableReceiverPatch = patch as unknown as Record<
       'receiver_name' | 'receiver_phone' | 'receiver_address',
       string | null | undefined
@@ -932,7 +957,7 @@ export class WaybillsService {
     }
 
     if (waybill.customer_payment_status === CustomerPaymentStatus.NO_CHARGE && Number(waybill.freight_amount ?? waybill.cost_amount ?? 0) > 0) {
-      await this.applyCustomerPaymentStatus(this.dataSource.manager, waybill);
+      await this.applyCustomerPaymentStatus(manager ?? this.dataSource.manager, waybill);
     }
     let saved = destChanged && requestedDestHubId
       ? await this.rerouteDestinationBeforeDeparture(
@@ -941,17 +966,25 @@ export class WaybillsService {
           currentUser,
           waybill,
           originChanged,
+          manager,
         )
       : await this.waybillsRepository.save(waybill);
     const collectionAmountChanged = this.getCollectOnDeliveryAmount(saved as WaybillRecord) !== collectionAmountBefore;
-    if (collectionAmountChanged && saved.cod_reconciled_at) {
-      saved = await this.clearCodCollection(saved as WaybillRecord);
+    if (collectionAmountChanged && saved.cod_reconciled_at && !context?.keepReceipts) {
+      saved = await this.clearCodCollection(saved as WaybillRecord, manager);
+    } else if (manager && patch.freight_amount !== undefined) {
+      if (collectionAmountChanged && saved.cod_reconciled_at && context?.keepReceipts) {
+        saved.cod_reconciled_at = null;
+        saved.cod_reconciled_by = null;
+      }
+      await this.applyCustomerPaymentStatus(manager, saved as WaybillRecord);
+      saved = await this.waybillsRepository.save(saved);
     }
     if (patch.package_count !== undefined) {
       await this.synchronizeAllocatedPackageCount(String(saved.id), Math.max(1, Number(saved.package_count ?? 1)));
     }
     if (saved.order_id) {
-      await this.ordersService.syncFromWaybill(String(saved.order_id), {
+      const values = {
         ma_kh: saved.ma_kh ?? null,
         sender_name: saved.sender_name,
         sender_phone: saved.sender_phone ?? null,
@@ -969,10 +1002,30 @@ export class WaybillsService {
         cod_amount: String(saved.cod_amount ?? 0),
         cc_amount: String(saved.cc_amount ?? 0),
         note: saved.note ?? null,
-      });
+      };
+      const syncManager: [EntityManager?] = manager ? [manager] : [];
+      await this.ordersService.syncFromWaybill(String(saved.order_id), values, ...syncManager);
     }
     await this.recordWaybillChange(String(saved.id), 'UPDATED', currentUser, auditBefore, saved);
     return this.sanitize(saved, currentUser);
+  }
+
+  private applyCargoTotals<T extends UpdateWaybillDto>(dto: T): T {
+    if (!dto.cargo_items?.length) return dto;
+    const items = dto.cargo_items.map(({ code, package_count, weight, volume_m3 }) => ({
+      code: code.trim(), package_count, ...(weight != null ? { weight } : {}), ...(volume_m3 != null ? { volume_m3 } : {}),
+    }));
+    if (items.some(({ code }) => !code || /[|\r\n]/.test(code)) || new Set(items.map(({ code }) => code.toUpperCase())).size !== items.length) {
+      throw new BadRequestException('Mỗi mã hàng phải khác nhau và không được để trống');
+    }
+    const count = items.reduce((sum, item) => sum + item.package_count, 0);
+    if (count > 2147483647) throw new BadRequestException('Tổng số kiện vượt giới hạn');
+    dto.cargo_items = items;
+    dto.package_count = count;
+    dto.noi_dung = cargoDescription(items);
+    if (items.every((item) => item.weight != null)) dto.weight = items.reduce((sum, item) => sum + (item.weight ?? 0), 0);
+    if (items.every((item) => item.volume_m3 != null)) dto.the_tich_m3 = items.reduce((sum, item) => sum + (item.volume_m3 ?? 0), 0);
+    return dto;
   }
 
   async receive(id: string, dto: ReceiveWaybillDto, currentUser: UserEntity): Promise<WaybillRecord> {
@@ -1074,6 +1127,33 @@ export class WaybillsService {
       cod_amount: cod,
       cc_amount: isReceiverCollect ? freight : Number(waybill.cc_amount ?? 0) || 0,
     }, currentUser);
+  }
+
+  async updateVat(ids: string[], enabled: boolean, user: UserEntity) {
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query('SELECT id FROM waybills WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [ids]);
+      const service = this.withManager(manager);
+      for (const id of ids) {
+        const waybill = await service.findEditable(id, user);
+        const note = waybill.note || '';
+        if (hasWaybillVat(note) === enabled) continue;
+        const oldVat = hasWaybillVat(note) ? Number(parseNoteField(note, 'vat')) || 0 : 0;
+        const freight = Number(waybill.freight_amount ?? waybill.cost_amount ?? 0);
+        const subtotal = Math.max(0, freight - oldVat);
+        const vatNote = upsertNoteFields(note, { vat_enabled: enabled ? 1 : 0,
+          ...(!enabled && !parseNoteField(note, 'vat_enabled') ? { vat_manual: 1 } : {}),
+        });
+        const vat = resolveWaybillVat(vatNote, subtotal);
+        const nextFreight = subtotal + vat;
+        const receiverPays = parseNoteField(note, 'phuong_thuc') === 'Người nhận thanh toán';
+        await service.update(id, {
+          note: upsertNoteFields(vatNote, { ...(enabled ? { vat } : {}), tong_cuoc: nextFreight, thanh_toan: nextFreight + (receiverPays ? Number(waybill.cod_amount ?? 0) : 0) }),
+          freight_amount: nextFreight,
+          cc_amount: receiverPays || waybill.payment_type === PaymentType.CC ? nextFreight : Number(waybill.cc_amount ?? 0),
+        }, user, { manager, keepReceipts: true });
+      }
+      return { count: ids.length };
+    });
   }
 
   async updateBillingUnit(id: string, dto: UpdateWaybillBillingUnitDto, currentUser: UserEntity): Promise<WaybillRecord> {
@@ -1747,6 +1827,7 @@ export class WaybillsService {
             id: true,
             waybill_id: true,
             package_count: true,
+            ...(waybills.some((waybill) => waybill.cargo_items?.length) ? { cargo_items: true } : {}),
           },
           where: { waybill_id: In(waybillIds) },
         })
@@ -1812,7 +1893,7 @@ export class WaybillsService {
         const allocated = waybillSplits.reduce((sum, row) => sum + Number(row.package_count ?? 0), 0);
         const remaining = totalPackages - allocated;
         if (remaining <= 0) return [];
-        return [this.mapInventoryTripLine(sanitized, null, remaining)];
+        return [this.mapInventoryTripLine(sanitized, null, remaining, remainingCargo(waybill.cargo_items ?? [], waybillSplits))];
       }
 
       if (belongsToLastMileVendor) {
@@ -2758,6 +2839,7 @@ export class WaybillsService {
       const waybillsRepository = manager.getRepository(WaybillEntity);
       const splitsRepository = manager.getRepository(WaybillSplitEntity);
       const trucksRepository = manager.getRepository(TruckEntity);
+      const lockedWaybills = new Map<string, WaybillEntity>();
       for (const waybillId of [...new Set(requestedWaybillIds)].sort((left, right) => left.localeCompare(right, 'en', { numeric: true }))) {
         const lockedWaybill = await waybillsRepository.createQueryBuilder('waybill')
           .setLock('pessimistic_write')
@@ -2765,12 +2847,29 @@ export class WaybillsService {
           .andWhere('waybill.deleted_at IS NULL')
           .getOne();
         if (!lockedWaybill) throw new NotFoundException(`Waybill ${waybillId} not found`);
+        lockedWaybills.set(waybillId, lockedWaybill);
       }
+      const cargoByWaybill = new Map<string, CargoAllocation[]>();
       for (const prepared of preparedRows) {
         const currentSplits = await splitsRepository.find({ where: { waybill_id: String(prepared.waybill.id) } });
         const currentAllocated = currentSplits.reduce((sum, row) => sum + Number(row.package_count ?? 0), 0);
-        if (currentAllocated !== prepared.allocated_packages) {
+        const locked = lockedWaybills.get(String(prepared.waybill.id))!;
+        if (currentAllocated !== prepared.allocated_packages
+          || (locked.cargo_items?.length && Number(locked.package_count) !== Number(prepared.waybill.package_count))) {
           throw new ConflictException(`Vận đơn ${prepared.waybill.waybill_code} vừa được phân xe ở thao tác khác; hãy làm mới danh sách`);
+        }
+        if (locked.cargo_items?.length) {
+          const remaining = remainingCargo(locked.cargo_items, currentSplits);
+          const available = new Map(remaining.map((item) => [item.code, item.package_count]));
+          const selected = prepared.line.cargo_items ?? takeCargo(remaining, prepared.package_count);
+          if (new Set(selected.map((item) => item.code)).size !== selected.length
+            || selected.some((item) => item.package_count > (available.get(item.code) ?? 0))
+            || selected.reduce((sum, item) => sum + item.package_count, 0) !== prepared.package_count) {
+            throw new ConflictException(`Mã hàng hoặc số kiện của ${locked.waybill_code} đã thay đổi. Tải lại danh sách và kiểm tra số kiện xếp`);
+          }
+          cargoByWaybill.set(locked.id, selected);
+        } else if (prepared.line.cargo_items?.length) {
+          throw new ConflictException(`Vận đơn ${locked.waybill_code} không còn chi tiết mã hàng`);
         }
       }
 
@@ -2795,6 +2894,7 @@ export class WaybillsService {
         waybill_id: String(line.waybill_id),
         truck_id: line.truck_id ? String(line.truck_id) : null,
         package_count: packageCount,
+        cargo_items: cargoByWaybill.get(String(line.waybill_id)) ?? null,
         loading_position: line.loading_position ?? null,
         carrier_label: carrierLabel,
         note: line.note?.trim() || null,
@@ -3939,8 +4039,9 @@ export class WaybillsService {
     currentUser: UserEntity,
     finalWaybill: WaybillRecord,
     syncOriginHub: boolean,
+    transaction?: EntityManager,
   ): Promise<WaybillRecord> {
-    return this.dataSource.transaction(async (manager) => {
+    const reroute = async (manager: EntityManager) => {
       const waybillRepo = manager.getRepository(WaybillEntity);
       const orderRepo = manager.getRepository(OrderEntity);
       const hubRepo = manager.getRepository(HubEntity);
@@ -4131,7 +4232,8 @@ export class WaybillsService {
       }
 
       return persistWaybillAndOrder();
-    });
+    };
+    return transaction ? reroute(transaction) : this.dataSource.transaction(reroute);
   }
 
   private async findMutable(id: string, currentUser: UserEntity): Promise<WaybillRecord> {
@@ -4678,8 +4780,8 @@ export class WaybillsService {
     waybill.customer_payment_status = resolveCustomerPaymentStatus(waybill.customer_payment_status, totalDue, netPaid);
   }
 
-  private async clearCodCollection(waybill: WaybillRecord): Promise<WaybillRecord> {
-    return this.dataSource.transaction(async (manager) => {
+  private async clearCodCollection(waybill: WaybillRecord, transaction?: EntityManager): Promise<WaybillRecord> {
+    const clear = async (manager: EntityManager) => {
       await manager.getRepository(WaybillCashVoucherEntity).delete({
         waybill_id: String(waybill.id),
         source_type: 'COD_COLLECTION',
@@ -4690,7 +4792,8 @@ export class WaybillsService {
       waybill.cod_collected_amount = '0';
       await this.applyCustomerPaymentStatus(manager, waybill);
       return manager.getRepository(WaybillEntity).save(waybill) as Promise<WaybillRecord>;
-    });
+    };
+    return transaction ? clear(transaction) : this.dataSource.transaction(clear);
   }
 
   private async saveWithAudit(waybill: WaybillRecord, currentUser: UserEntity, action: string): Promise<WaybillRecord> {
@@ -4704,6 +4807,7 @@ export class WaybillsService {
     waybill: WaybillRecord,
     split: WaybillSplitEntity | null,
     remainingPackages?: number,
+    cargoRemaining?: CargoAllocation[],
   ) {
     const totalPackages = this.resolveTotalPackages(waybill);
     const totalFreight = Number(waybill.freight_amount ?? waybill.cost_amount ?? 0);
@@ -4722,6 +4826,15 @@ export class WaybillsService {
       ? `Còn ${remainingPackages} kiện · Chưa phân xe`
       : 'Chưa phân xe';
     const dispatch = split ? split.delivery_dispatch ?? null : waybill.delivery_dispatch ?? null;
+    const allocatedCargo = cargoRemaining?.length ? cargoRemaining : split?.cargo_items;
+    const goods = allocatedCargo?.length ? cargoDescription(allocatedCargo) : this.resolveGoodsContent(waybill);
+    const cargoMetric = (field: 'weight' | 'volume_m3') => {
+      if (!allocatedCargo?.length || !waybill.cargo_items?.every((item) => item[field] != null)) return undefined;
+      const metrics = new Map(waybill.cargo_items?.map((item) => [item.code, (item[field] ?? 0) / item.package_count]));
+      const value = allocatedCargo.reduce((sum, item) => sum + (metrics.get(item.code) ?? 0) * item.package_count, 0);
+      return Number(value.toFixed(field === 'weight' ? 3 : 4));
+    };
+    const cargoWeight = cargoMetric('weight');
 
     return {
       ...waybill,
@@ -4732,11 +4845,13 @@ export class WaybillsService {
         last_mile_truck: dispatch.truck_id ? { id: dispatch.truck_id, license_plate: dispatch.license_plate } : null,
         last_mile_vendor: dispatch.vendor_id ? { id: dispatch.vendor_id, name: dispatch.vendor_name ?? (String(waybill.last_mile_vendor?.id) === String(dispatch.vendor_id) ? waybill.last_mile_vendor?.name : null) } : null,
       } : {}),
-      weight: allocatedMetric(waybill.weight),
-      actual_weight: allocatedMetric(waybill.actual_weight ?? waybill.weight),
+      weight: cargoWeight ?? allocatedMetric(waybill.weight),
+      actual_weight: cargoWeight ?? allocatedMetric(waybill.actual_weight ?? waybill.weight),
       volumetric_weight: allocatedMetric(waybill.volumetric_weight),
-      the_tich_m3: allocatedMetric(waybill.the_tich_m3, 4),
-      mat_hang: this.resolveGoodsContent(waybill) || null,
+      the_tich_m3: cargoMetric('volume_m3') ?? allocatedMetric(waybill.the_tich_m3, 4),
+      mat_hang: goods || null,
+      noi_dung: goods || null,
+      remaining_cargo_items: cargoRemaining,
       split_id: split?.id ?? null,
       trip_id: split?.trip_id ?? null,
       truck_id: split?.truck_id ?? split?.trip?.truck_id ?? null,
@@ -4837,6 +4952,7 @@ export class WaybillsService {
   }
 
   private resolveGoodsContent(waybill: WaybillRecord): string {
+    if (waybill.cargo_items?.length) return cargoDescription(waybill.cargo_items);
     return (
       String(waybill.noi_dung ?? '').trim() ||
       parseNoteField(waybill.note, 'content') ||

@@ -15,6 +15,7 @@ import {
 import type { CustomerRecord } from './warehouse/customers/customerFormTypes';
 import {
   applyPricingToForm,
+  applyCargoFormTotals,
   buildCreatePayload,
   calcVolumetricWeight,
   isPricingField,
@@ -347,7 +348,9 @@ export default function WarehouseOrderNewPage({
           klQuyDoi: calcVolumetricWeight(next.chieuDai, next.chieuRong, next.chieuCao),
         };
       }
-      if (isPricingField(key) || key === 'chieuDai' || key === 'chieuRong' || key === 'chieuCao') {
+      if (key === 'cargoItems' && prev.cargoItems?.length && !next.cargoItems?.length) next.noiDung = '';
+      if (next.cargoItems?.length) next = applyCargoFormTotals(next);
+      if (isPricingField(key) || key === 'cargoItems' || key === 'chieuDai' || key === 'chieuRong' || key === 'chieuCao') {
         next = applyPricingToForm(next);
       }
       return next;

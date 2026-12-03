@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
-import { ExternalLink, FileText, PackageCheck } from 'lucide-react';
+import { ExternalLink, FileText, PackageCheck, Plus, Trash2 } from 'lucide-react';
 import { calcOrderPricing, parseDecimalNumber } from '../orderFormUtils';
 import {
   DICH_VU_OPTIONS,
@@ -227,7 +227,7 @@ export default function NewOrderWorkbench({
               <GroupTitle>Hàng hóa</GroupTitle>
               <div className="grid grid-cols-12 items-end gap-x-2.5 gap-y-2">
                 <CompactField label="Số kiện" className="col-span-4 sm:col-span-2 xl:col-span-2">
-                  <CompactInput value={form.soKien} onChange={(e) => setField('soKien', e.target.value)} />
+                  <CompactInput value={form.soKien} readOnly={Boolean(form.cargoItems?.length)} onChange={(e) => setField('soKien', e.target.value)} />
                 </CompactField>
                 <CompactField label="Số bill" className="col-span-8 sm:col-span-4 xl:col-span-2">
                   <CompactInput
@@ -274,6 +274,7 @@ export default function NewOrderWorkbench({
                 >
                   <CompactInput
                     value={form.klKg}
+                    readOnly={Boolean(form.cargoItems?.length && form.cargoItems.every((item) => item.weight.trim()))}
                     onChange={(e) => setField('klKg', e.target.value)}
                     placeholder="Nhập kg"
                     inputMode="decimal"
@@ -285,6 +286,7 @@ export default function NewOrderWorkbench({
                 >
                   <CompactInput
                     value={form.m3}
+                    readOnly={Boolean(form.cargoItems?.length && form.cargoItems.every((item) => item.volumeM3.trim()))}
                     onChange={(e) => setField('m3', e.target.value)}
                     onBlur={() => {
                       const val = parseDecimalNumber(form.m3);
@@ -319,7 +321,28 @@ export default function NewOrderWorkbench({
                     setField('soKien', String(count)); setField('m3', String(Number(volumeM3.toFixed(2)))); setField('klQuyDoi', String(convertedWeightKg));
                   }}
                 />
-                <CompactField label="Nội dung" className="col-span-12 sm:col-span-6 xl:col-span-6">
+                <div className="col-span-12 space-y-2 rounded-lg border border-border p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">Nội dung hàng</span>
+                    <button type="button" disabled={!canManage || isBusy || (form.cargoItems?.length ?? 0) >= 300}
+                      onClick={() => setField('cargoItems', [...(form.cargoItems ?? []), { code: '', packageCount: '1', weight: '', volumeM3: '' }])}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-bold text-primary disabled:opacity-50"><Plus size={14} /> Thêm dòng hàng</button>
+                  </div>
+                  {form.cargoItems?.length ? form.cargoItems.map((item, index) => (
+                    <div key={index} className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
+                      {(['code', 'packageCount', 'weight', 'volumeM3'] as const).map((field) => (
+                        <CompactField key={field} label={{ code: 'Mã / tên hàng', packageCount: 'Số kiện', weight: 'Kg', volumeM3: 'm³' }[field]}>
+                          <CompactInput value={item[field]} maxLength={field === 'code' ? 120 : undefined}
+                            inputMode={field === 'code' ? 'text' : field === 'packageCount' ? 'numeric' : 'decimal'}
+                            aria-label={`${{ code: 'Mã hàng', packageCount: 'Số kiện', weight: 'Kg', volumeM3: 'm³' }[field]} dòng ${index + 1}`}
+                            onChange={(event) => setField('cargoItems', (form.cargoItems ?? []).map((line, position) => position === index ? { ...line, [field]: event.target.value } : line))} />
+                        </CompactField>
+                      ))}
+                      <button type="button" disabled={!canManage || isBusy} aria-label={`Bỏ dòng hàng ${index + 1}`}
+                        onClick={() => setField('cargoItems', (form.cargoItems ?? []).filter((_, position) => position !== index))}
+                        className="rounded-lg border border-border p-2 text-red-600 disabled:opacity-50"><Trash2 size={15} /></button>
+                    </div>
+                  )) :
                   <CompactTextarea
                     value={form.noiDung}
                     onChange={(e) => setField('noiDung', e.target.value)}
@@ -336,8 +359,8 @@ export default function NewOrderWorkbench({
                       });
                     }}
                     title="Alt + Enter để xuống dòng giữa các mã"
-                  />
-                </CompactField>
+                  />}
+                </div>
                 <CompactField label="Ghi chú" className="col-span-12 sm:col-span-6 xl:col-span-6">
                   <CompactTextarea value={form.ghiChu} onChange={(e) => setField('ghiChu', e.target.value)} />
                 </CompactField>

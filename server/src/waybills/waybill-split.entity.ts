@@ -22,6 +22,9 @@ export class WaybillSplitEntity {
   @Column({ type: 'int' })
   package_count: number;
 
+  @Column({ type: 'jsonb', nullable: true })
+  cargo_items: import('./cargo-items').CargoAllocation[] | null;
+
   @Column({ type: 'int', nullable: true })
   loading_position: number | null;
 

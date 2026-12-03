@@ -882,7 +882,7 @@ export class VendorsService {
       r.license_plate, r.planned_departure_at, e.created_at AS incurred_at, e.amount, j.created_at AS paid_at
       FROM delivery_runs r JOIN delivery_run_expenses e ON e.run_id = r.id AND e.kind = 'FREIGHT'
       LEFT JOIN cash_journal_entries j ON j.id = e.journal_entry_id
-      WHERE r.assignment_type = 'PARTNER' AND r.vendor_id = ANY($1::bigint[])
+      WHERE r.assignment_type = 'PARTNER' AND r.deleted_at IS NULL AND r.vendor_id = ANY($1::bigint[])
       ORDER BY e.created_at DESC, e.id DESC`, [vendorIds]);
   }
 

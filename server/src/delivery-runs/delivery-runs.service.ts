@@ -5,6 +5,7 @@ import { getAssignedHubIds } from '../common/user-hub-scope';
 import { submitPaymentProposal } from '../finance/payment-proposal';
 import type { UserEntity } from '../users/user.entity';
 import { WaybillsService } from '../waybills/waybills.service';
+import { remainingCargo, takeCargo, type CargoAllocation } from '../waybills/cargo-items';
 import { type CreateDeliveryRunDto, type CreateDeliveryRunExpenseDto, DELIVERY_EXPENSE_LABELS, type DeliveryRunQuantityDto, type ProposeDeliveryRunExpenseDto, type ProposeDeliveryRunFreightDto, type UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type RunTask } from './hcm-ready-tasks';
 
@@ -34,7 +35,7 @@ export class DeliveryRunsService {
 
   async ready(user: UserEntity, q = '', page = 1, status = '') {
     const hub = await this.hub(this.source.manager, user);
-    const filter = status === 'DELIVERED' || status === 'AT_DEST_HUB' ? status : '';
+    const filter = ['DELIVERED', 'AT_DEST_HUB', 'IN_TRANSIT'].includes(status) ? status : '';
     const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100), Math.max(0, Math.min(1000, page - 1)) * 50, filter);
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
   }
@@ -43,16 +44,19 @@ export class DeliveryRunsService {
     const hub = await this.hub(this.source.manager, user);
     const showCosts = this.canSeeCosts(user);
     const rows = await this.source.query(`
-      SELECT r.*, v.name AS vendor_name, n.bill_count, n.package_count ${showCosts ? ', e.total_amount, e.paid_amount, to_jsonb(freight) AS freight' : ''}
-      FROM (SELECT * FROM delivery_runs WHERE hub_id = $1 ORDER BY planned_departure_at DESC, id DESC LIMIT 51 OFFSET $2) r
+      SELECT r.*, v.name AS vendor_name, n.* ${showCosts ? ', e.total_amount, e.paid_amount, to_jsonb(freight) AS freight' : ''}
+      FROM (SELECT * FROM delivery_runs WHERE hub_id = $1 AND deleted_at IS NULL ORDER BY planned_departure_at DESC, id DESC LIMIT 51 OFFSET $2) r
       LEFT JOIN vendors v ON v.id = r.vendor_id
       CROSS JOIN LATERAL (
-        SELECT count(DISTINCT waybill_id)::int AS bill_count, COALESCE(sum(package_count), 0)::int AS package_count
-        FROM delivery_run_tasks WHERE run_id = r.id AND released_at IS NULL
+        SELECT count(DISTINCT a.waybill_id)::int AS bill_count, COALESCE(sum(a.package_count), 0)::int AS package_count,
+          count(*) FILTER (WHERE COALESCE(s.load_status::text, w.current_state::text) = 'DELIVERED')::int AS delivered_count,
+          count(*) FILTER (WHERE COALESCE(s.load_status::text, w.current_state::text) = 'RETURNED')::int AS failed_count
+        FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
+        WHERE a.run_id = r.id AND a.released_at IS NULL
       ) n
       ${showCosts ? `CROSS JOIN LATERAL (
         SELECT COALESCE(sum(amount), 0) AS total_amount, COALESCE(sum(amount) FILTER (WHERE journal_entry_id IS NOT NULL), 0) AS paid_amount
-        FROM delivery_run_expenses WHERE run_id = r.id
+        FROM delivery_run_expenses WHERE run_id = r.id AND kind <> 'FREIGHT'
       ) e LEFT JOIN LATERAL (
         SELECT x.id::text, x.kind, x.amount, x.journal_entry_id::text, pr.request_code, pr.status AS proposal_status
         FROM delivery_run_expenses x LEFT JOIN payment_requests pr ON pr.id = x.payment_request_id
@@ -77,7 +81,7 @@ export class DeliveryRunsService {
   async open(user: UserEntity) {
     const hub = await this.hub(this.source.manager, user);
     return this.source.query(`SELECT id, license_plate, driver_name FROM delivery_runs
-      WHERE hub_id = $1 AND departed_at IS NULL ORDER BY planned_departure_at DESC, id DESC`, [hub]);
+      WHERE hub_id = $1 AND departed_at IS NULL AND deleted_at IS NULL ORDER BY planned_departure_at DESC, id DESC`, [hub]);
   }
 
   async detail(id: string, user: UserEntity) {
@@ -119,9 +123,11 @@ export class DeliveryRunsService {
       const run = await this.getRun(manager, id, hub, true);
       if (dto.freight != null) {
         if (!this.canSeeCosts(user)) throw new ForbiddenException('Cần quyền xem chi phí chuyến');
+        if (dto.freight > 0 && run.assignment_type !== 'PARTNER') throw new BadRequestException('Cước chuyến chỉ áp dụng cho xe đối tác');
         await this.updateFreight(manager, run.id, dto.freight);
       }
       if (dto.driver_name !== undefined || dto.driver_id !== undefined) {
+        this.assertDispatchAccess(user);
         const driverName = dto.driver_name?.trim() ?? run.driver_name;
         if (!driverName) throw new BadRequestException('Vui lòng nhập tên tài xế');
         const driverId = dto.driver_id === undefined ? run.driver_id : dto.driver_id;
@@ -176,7 +182,11 @@ export class DeliveryRunsService {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
-      if (!run.departed_at) return this.loadTasks(manager, hub, id, keys, quantities);
+      if (!run.departed_at) {
+        const result = await this.loadTasks(manager, hub, id, keys, quantities);
+        await manager.query('UPDATE delivery_runs SET loading_started_at = COALESCE(loading_started_at, now()) WHERE id = $1', [id]);
+        return result;
+      }
       this.assertDispatchAccess(user);
       const alreadyAssigned = new Set((await this.assignedTasks(manager, id, keys)).map((task) => task.task_key));
       const newKeys = keys.filter((key) => !alreadyAssigned.has(key));
@@ -195,6 +205,7 @@ export class DeliveryRunsService {
         this.assertDispatchAccess(user);
         const tasks = await this.assignedTasks(manager, id, keys);
         await this.lockTasks(manager, tasks);
+        await this.assertOrdersNotReported(manager, id, keys);
         await this.waybills.releaseDeliveryRunTasks(manager, tasks, user);
       }
       await manager.query(`UPDATE delivery_run_tasks SET released_at = now() WHERE run_id = $1 AND task_key = ANY($2::text[]) AND released_at IS NULL`, [id, keys]);
@@ -218,6 +229,7 @@ export class DeliveryRunsService {
   private async handoverTasks(manager: EntityManager, hub: string, run: DeliveryRun, loaded: RunTask[], user: UserEntity) {
     await this.lockTasks(manager, loaded);
     const ready = await findHcmReadyTasks(manager, hub, loaded.map((task) => task.task_key), run.id);
+    if (ready.some((task) => task.delivery_status === 'IN_TRANSIT')) throw new ConflictException('Chờ tất cả hàng đến HUB HCM trước khi bàn giao');
     const byKey = new Map(ready.map((task) => [task.task_key, task]));
     if (ready.length !== loaded.length || loaded.some((task) => (byKey.get(task.task_key)?.package_count ?? 0) < task.package_count)) {
       throw new ConflictException('Có vận đơn thay đổi sau khi xếp xe. Gỡ và xếp lại vận đơn trước khi bàn giao');
@@ -239,11 +251,59 @@ export class DeliveryRunsService {
   addExpense(id: string, dto: CreateDeliveryRunExpenseDto, user: UserEntity) {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
-      await this.getRun(manager, id, hub);
+      await this.getRun(manager, id, hub, true);
       const [expense] = await manager.query('INSERT INTO delivery_run_expenses (run_id, kind, amount, note) VALUES ($1,$2,$3,$4) RETURNING id',
         [id, dto.kind, dto.amount, dto.note?.trim() || null]);
       return expense as { id: string };
     });
+  }
+
+  changeExpense(id: string, expenseId: string, dto: CreateDeliveryRunExpenseDto | null, user: UserEntity) {
+    return this.source.transaction(async (manager) => {
+      const hub = await this.hub(manager, user);
+      await this.getRun(manager, id, hub, true);
+      const [expense] = await manager.query<DeliveryRunExpense[]>(`SELECT * FROM delivery_run_expenses WHERE run_id = $1 AND id = $2 AND kind <> 'FREIGHT'`, [id, expenseId]);
+      if (!expense) throw new NotFoundException('Không tìm thấy chi phí phát sinh');
+      await this.assertExpenseEditable(manager, expense);
+      if (dto) {
+        await manager.query(`UPDATE delivery_run_expenses SET kind = $2, amount = $3, note = $4, payment_request_id = NULL WHERE id = $1`,
+          [expense.id, dto.kind, dto.amount, dto.note?.trim() || null]);
+      } else {
+        await manager.query('DELETE FROM delivery_run_expenses WHERE id = $1', [expense.id]);
+      }
+      return { id: expense.id };
+    });
+  }
+
+  remove(id: string, user: UserEntity) {
+    return this.source.transaction(async (manager) => {
+      const hub = await this.hub(manager, user);
+      const run = await this.getRun(manager, id, hub, true);
+      const expenses = await manager.query<DeliveryRunExpense[]>('SELECT * FROM delivery_run_expenses WHERE run_id = $1 ORDER BY id', [id]);
+      for (const expense of expenses) await this.assertExpenseEditable(manager, expense);
+      const tasks = await this.assignedTasks(manager, id);
+      await this.lockTasks(manager, tasks);
+      await this.assertOrdersNotReported(manager, id);
+      if (run.departed_at) await this.waybills.releaseDeliveryRunTasks(manager, tasks, user);
+      await manager.query('UPDATE delivery_run_tasks SET released_at = now() WHERE run_id = $1 AND released_at IS NULL', [id]);
+      await manager.query('UPDATE delivery_runs SET deleted_at = now(), deleted_by = $2 WHERE id = $1', [id, user.id]);
+      return { id };
+    });
+  }
+
+  private async assertOrdersNotReported(manager: EntityManager, id: string, keys: string[] | null = null) {
+    const [reported] = await manager.query(`SELECT 1 FROM delivery_run_tasks a
+      JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
+      WHERE a.run_id = $1 AND a.released_at IS NULL AND ($2::text[] IS NULL OR a.task_key = ANY($2))
+        AND COALESCE(s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
+    if (reported) throw new ConflictException('Có đơn đã báo phát, không thể nhả khỏi chuyến');
+  }
+
+  private async assertExpenseEditable(manager: EntityManager, expense: DeliveryRunExpense) {
+    if (expense.journal_entry_id) throw new ConflictException('Khoản chi đã ghi sổ. Vui lòng xử lý tại Tài chính');
+    if (!expense.payment_request_id) return;
+    const [request] = await manager.query('SELECT status FROM payment_requests WHERE id = $1 FOR UPDATE', [expense.payment_request_id]);
+    if (request?.status !== 'REJECTED') throw new ConflictException('Khoản chi có đề nghị thanh toán. Vui lòng xử lý đề nghị trước');
   }
 
   proposeExpense(id: string, expenseId: string, dto: ProposeDeliveryRunExpenseDto, user: UserEntity) {
@@ -300,7 +360,7 @@ export class DeliveryRunsService {
 
   private assertDispatchAccess(user: UserEntity) {
     if (!isManager(user.role_mask) && !hasRole(user.role_mask, Roles.DISPATCHER)) {
-      throw new ForbiddenException('Cần quyền Điều phối hoặc Quản lý để sửa chuyến đã bàn giao');
+      throw new ForbiddenException('Cần quyền Điều phối hoặc Quản lý để thực hiện thao tác này');
     }
   }
 
@@ -310,19 +370,17 @@ export class DeliveryRunsService {
   }
 
   private async updateFreight(manager: EntityManager, id: string, amount: number) {
-    const [expense] = await manager.query(`SELECT id, amount, payment_request_id, journal_entry_id FROM delivery_run_expenses
-      WHERE run_id = $1 AND kind = 'FREIGHT' FOR UPDATE`, [id]);
+    const [expense] = await manager.query<DeliveryRunExpense[]>(`SELECT * FROM delivery_run_expenses
+      WHERE run_id = $1 AND kind = 'FREIGHT'`, [id]);
     if (Number(expense?.amount ?? 0) === amount) return;
-    if (expense?.payment_request_id || expense?.journal_entry_id) {
-      throw new ConflictException('Cước chuyến đã có đề nghị chi hoặc đã ghi sổ');
-    }
+    if (expense) await this.assertExpenseEditable(manager, expense);
     if (!expense) await manager.query(`INSERT INTO delivery_run_expenses (run_id, kind, amount) VALUES ($1, 'FREIGHT', $2)`, [id, amount]);
     else if (amount === 0) await manager.query('DELETE FROM delivery_run_expenses WHERE id = $1', [expense.id]);
-    else await manager.query('UPDATE delivery_run_expenses SET amount = $2 WHERE id = $1', [expense.id, amount]);
+    else await manager.query('UPDATE delivery_run_expenses SET amount = $2, payment_request_id = NULL WHERE id = $1', [expense.id, amount]);
   }
 
   private async getRun(manager: EntityManager, id: string, hub: string, lock = false): Promise<DeliveryRun> {
-    const [run] = await manager.query(`SELECT * FROM delivery_runs WHERE id = $1 AND hub_id = $2 ${lock ? 'FOR UPDATE' : ''}`, [id, hub]);
+    const [run] = await manager.query(`SELECT * FROM delivery_runs WHERE id = $1 AND hub_id = $2 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`, [id, hub]);
     if (!run) throw new NotFoundException('Không tìm thấy chuyến giao HCM');
     return run;
   }
@@ -360,22 +418,30 @@ export class DeliveryRunsService {
 
   private async splitRunTask(manager: EntityManager, runId: string, task: RunTask, actual: number, userId: string): Promise<RunTask> {
     const remaining = task.package_count - actual;
+    const [source] = task.split_id
+      ? await manager.query<{ cargo_items: CargoAllocation[] | null }[]>('SELECT cargo_items FROM waybill_splits WHERE id = $1', [task.split_id])
+      : await manager.query<{ cargo_items: CargoAllocation[] | null }[]>('SELECT cargo_items FROM waybills WHERE id = $1', [task.waybill_id]);
+    const availableCargo = source?.cargo_items ?? [];
+    const actualCargo = takeCargo(availableCargo, actual);
+    const pendingCargo = remainingCargo(availableCargo, [{ package_count: actual, cargo_items: actualCargo }]);
+    const loadedItems = actualCargo.length ? JSON.stringify(actualCargo) : null;
+    const remainingItems = pendingCargo.length ? JSON.stringify(pendingCargo) : null;
     if (task.split_id) {
       await manager.query(`INSERT INTO waybill_splits
-        (waybill_id, trip_id, truck_id, package_count, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, created_by)
-        SELECT waybill_id, trip_id, truck_id, $2, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, $3
-        FROM waybill_splits WHERE id = $1`, [task.split_id, remaining, userId]);
-      await manager.query('UPDATE waybill_splits SET package_count = $2, updated_at = now() WHERE id = $1', [task.split_id, actual]);
+        (waybill_id, trip_id, truck_id, package_count, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, created_by, cargo_items)
+        SELECT waybill_id, trip_id, truck_id, $2, loading_position, carrier_label, note, load_status, expected_arrival_at, delivery_dispatch, $3, $4::jsonb
+        FROM waybill_splits WHERE id = $1`, [task.split_id, remaining, userId, remainingItems]);
+      await manager.query('UPDATE waybill_splits SET package_count = $2, cargo_items = $3::jsonb, updated_at = now() WHERE id = $1', [task.split_id, actual, loadedItems]);
       return { ...task, package_count: actual };
     }
     const status = task.delivery_status === 'DELIVERED' ? 'DELIVERED' : 'ARRIVED';
     const [split] = await manager.query(`WITH loaded AS (
-      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label)
-      VALUES ($1, $2, $4, $5, $6) RETURNING id
+      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label, cargo_items)
+      VALUES ($1, $2, $4, $5, $6, $7::jsonb) RETURNING id
     ), remaining AS (
-      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label)
-      VALUES ($1, $3, $4, $5, $6)
-    ) SELECT id FROM loaded`, [task.waybill_id, actual, remaining, status, userId, HCM_LOCAL_SPLIT_LABEL]);
+      INSERT INTO waybill_splits (waybill_id, package_count, load_status, created_by, carrier_label, cargo_items)
+      VALUES ($1, $3, $4, $5, $6, $8::jsonb)
+    ) SELECT id FROM loaded`, [task.waybill_id, actual, remaining, status, userId, HCM_LOCAL_SPLIT_LABEL, loadedItems, remainingItems]);
     const taskKey = `split:${split.id}`;
     await manager.query(`UPDATE delivery_run_tasks SET split_id = $3, task_key = $4
       WHERE run_id = $1 AND task_key = $2 AND released_at IS NULL`, [runId, task.task_key, split.id, taskKey]);

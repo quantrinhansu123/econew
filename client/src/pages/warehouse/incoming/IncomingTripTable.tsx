@@ -47,6 +47,32 @@ const HEADERS = [
   'Thao tác',
 ] as const;
 
+const columnValues = {
+  'Ngày khởi hành': (trip: IncomingTrip) => formatTripDepartureDate(trip).full,
+  'Tuyến': getRouteLabel,
+  'Mã bảng kê': getManifestCode,
+  'NCC & loại xe': (trip: IncomingTrip) => [getVendorCode(trip), getVendorName(trip), getVehicleType(trip)].join(' '),
+  'Trạng thái chuyến': getTripStatusLabel,
+  'BKS': getPlateLabel,
+  '# Chuyến': (trip: IncomingTrip) => `#${trip.id}`,
+  'Tổng cước các đơn': (trip: IncomingTrip) => formatMoney(getTripRevenueAmount(trip)),
+  'Chi phí sau khởi hành': (trip: IncomingTrip) => formatMoney(getTripExpenseTotal(trip)),
+  'Cước chuyến đường trục': (trip: IncomingTrip) => formatMoney(getTripPayableAmount(trip)),
+  'Số ngày chờ TT': (trip: IncomingTrip) => String(getTripWaitingPaymentDays(trip) ?? '—'),
+  'Ghi chú TT': (trip: IncomingTrip) => trip.vendor_payment_note ?? '',
+  'Trạng thái thanh toán': getVendorPaymentStatusLabel,
+};
+
+type FilterableColumn = keyof typeof columnValues;
+export type IncomingTripColumnFilters = Partial<Record<FilterableColumn, string>>;
+
+const normalizeColumnValue = (value: string) => value.toLocaleLowerCase('vi').normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+
+export function filterIncomingTripColumns(trips: IncomingTrip[], filters: IncomingTripColumnFilters) {
+  const active = (Object.keys(filters) as FilterableColumn[]).map((column) => ({ column, value: normalizeColumnValue(filters[column]?.trim() ?? '') })).filter(({ value }) => value);
+  return active.length ? trips.filter((trip) => active.every(({ column, value }) => normalizeColumnValue(columnValues[column](trip)).includes(value))) : trips;
+}
+
 const detailLineClass = 'mt-0.5 text-[11px] font-semibold text-muted-foreground';
 
 export function IncomingTripTable({
@@ -64,6 +90,8 @@ export function IncomingTripTable({
   onPayment,
   onTripCostSave,
   onPaymentNoteSave,
+  columnFilters,
+  onColumnFilterChange,
 }: {
   trips: IncomingTrip[];
   emptyText: string;
@@ -79,6 +107,8 @@ export function IncomingTripTable({
   onPayment?: (trip: IncomingTrip) => void;
   onTripCostSave?: (trip: IncomingTrip, amount: number) => Promise<void>;
   onPaymentNoteSave?: (trip: IncomingTrip, note: string) => Promise<void>;
+  columnFilters?: IncomingTripColumnFilters;
+  onColumnFilterChange?: (column: FilterableColumn, value: string) => void;
 }) {
   void _showOriginColumn;
   const showActions = Boolean(onView && onEdit && onDelete && onPayment);
@@ -197,7 +227,7 @@ export function IncomingTripTable({
   return (
     <section className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-xl border border-border bg-white">
       <div ref={tableScrollRef} className="min-h-0 flex-1 overflow-auto custom-scrollbar md:pb-5">
-        {trips.length === 0 ? (
+        {trips.length === 0 && !Object.values(columnFilters ?? {}).some(Boolean) ? (
           <div className="flex min-h-[220px] items-center justify-center px-4 py-8 text-center text-[12px] font-medium text-muted-foreground">
             {emptyText}
           </div>
@@ -224,8 +254,16 @@ export function IncomingTripTable({
                   </th>
                 ))}
               </tr>
+              {onColumnFilterChange && <tr className="border-b border-border bg-white">
+                {visibleHeaders.map((header) => <th key={header} className="px-2 pb-2 pt-1">
+                  {header !== 'STT' && header !== 'Thao tác' && <input type="search" aria-label={`Lọc ${header}`} placeholder="Lọc…"
+                    value={columnFilters?.[header] ?? ''} onChange={(event) => onColumnFilterChange(header, event.target.value)}
+                    className="h-8 w-full min-w-20 rounded-md border border-border px-2 text-xs font-medium normal-case text-foreground" />}
+                </th>)}
+              </tr>}
             </thead>
             <tbody className="divide-y divide-border text-[12px]">
+              {!trips.length && <tr><td colSpan={visibleHeaders.length} className="p-6 text-center">{emptyText}</td></tr>}
               {trips.map((trip, index) => {
                 const departure = formatTripDepartureDate(trip);
                 const vendorCode = getVendorCode(trip);

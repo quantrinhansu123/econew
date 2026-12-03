@@ -206,6 +206,12 @@ export default function StackOntoTruckDialog({
     setRows((prev) => prev.map((row) => (row.waybill_id === waybillId ? { ...row, ...patch } : row)));
   };
 
+  const updateCargo = (row: StackOntoTruckFormRow, code: string, patch: { count?: string; selected?: boolean }) => {
+    const cargo = row.cargo?.map((item) => item.code === code ? { ...item, ...patch } : item);
+    const total = cargo?.reduce((sum, item) => sum + (item.selected ? Number(item.count) || 0 : 0), 0) ?? 0;
+    updateRow(row.waybill_id, { cargo, package_count: String(total) });
+  };
+
   const handleTruckChange = (truckId: string) => {
     const truck = truckOptions.find((item) => item.id === truckId);
     setShared((prev) => ({
@@ -271,10 +277,11 @@ export default function StackOntoTruckDialog({
 
     const invalidPackages = rows.find((row) => {
       const count = Number(row.package_count);
-      return !Number.isFinite(count) || count < 1 || count > row.max_package_count;
+      return !Number.isInteger(count) || count < 1 || count > row.max_package_count
+        || row.cargo?.some((item) => item.selected && (!Number.isInteger(Number(item.count)) || Number(item.count) < 1 || Number(item.count) > item.available));
     });
     if (invalidPackages) {
-      setError(`Số kiện của ${invalidPackages.waybill_code} phải từ 1 đến ${invalidPackages.max_package_count}.`);
+      setError(`Kiểm tra số kiện đã chọn của ${invalidPackages.waybill_code}. Số kiện phải lớn hơn 0 và không vượt số còn tồn của từng mã.`);
       return;
     }
 
@@ -438,6 +445,7 @@ export default function StackOntoTruckDialog({
                     <tr className="bg-slate-100 text-[11px] font-bold uppercase tracking-wide text-slate-700">
                       <th className="border-b border-r border-border px-3 py-3 text-left">Mã bill</th>
                       <th className="border-b border-r border-border px-3 py-3 text-left">Người nhận / nơi trả</th>
+                      <th className="min-w-52 border-b border-r border-border px-3 py-3 text-left">Nội dung hàng</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Số kiện</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Vị trí</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Ngày tới</th>
@@ -456,7 +464,20 @@ export default function StackOntoTruckDialog({
                             <p className="mt-1 text-[12px] font-medium text-muted-foreground">{waybill?.receiver_address || waybill?.dest_hub?.name || '—'}</p>
                           </td>
                           <td className="border-r border-border px-3 py-3">
-                            <input type="number" min={1} max={row.max_package_count} value={row.package_count} onChange={(e) => updateRow(row.waybill_id, { package_count: e.target.value })} title={`Tối đa ${row.max_package_count} kiện`} className="h-10 w-full min-w-[72px] rounded-lg border border-violet-300 bg-violet-50 px-2 text-center text-[14px] font-extrabold outline-none focus:border-primary" />
+                            {row.cargo?.length ? row.cargo.map((item) => <div key={item.code} className="flex items-center gap-2 py-1">
+                              <label className="flex flex-1 items-center gap-2 break-all text-xs font-bold">
+                                <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={item.selected}
+                                  onChange={(event) => updateCargo(row, item.code, { selected: event.target.checked })} />{item.code}
+                              </label>
+                              <input type="number" min={1} max={item.available} value={item.count} disabled={!item.selected}
+                                aria-label={`Số kiện ${item.code} trên ${row.waybill_code}`} className="w-16 rounded-md border border-border px-2 py-1 text-right"
+                                onChange={(event) => updateCargo(row, item.code, { count: event.target.value })} />
+                              <span className="shrink-0 text-xs text-muted-foreground">/ {item.available}</span>
+                            </div>) : <p className="whitespace-pre-line break-words text-xs">{waybill?.noi_dung || waybill?.mat_hang || '—'}</p>}
+                          </td>
+                          <td className="border-r border-border px-3 py-3">
+                            <input type="number" min={1} max={row.max_package_count} value={row.package_count} readOnly={Boolean(row.cargo?.length)}
+                              aria-label={`Tổng kiện lên xe ${row.waybill_code}`} onChange={(e) => updateRow(row.waybill_id, { package_count: e.target.value })} title={`Tối đa ${row.max_package_count} kiện`} className="h-10 w-full min-w-[72px] rounded-lg border border-violet-300 bg-violet-50 px-2 text-center text-[14px] font-extrabold outline-none focus:border-primary" />
                             <p className="mt-1 text-center text-[11px] font-medium text-muted-foreground">/ {row.max_package_count}</p>
                           </td>
                           <td className="border-r border-border px-3 py-3"><input type="number" min={1} value={row.loading_position} onChange={(e) => updateRow(row.waybill_id, { loading_position: e.target.value })} placeholder="VT" className="h-10 w-full min-w-[72px] rounded-lg border border-yellow-300 bg-yellow-50 px-2 text-center text-[14px] font-bold outline-none focus:border-primary" /></td>

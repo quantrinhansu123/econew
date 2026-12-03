@@ -799,6 +799,11 @@ export function resolveVat(waybill: WaybillInventoryItem): number {
   return Number(parseNote(note, 'vat').replace(/\D/g, '')) || 0;
 }
 
+export function isWaybillVatEnabled(waybill: WaybillInventoryItem): boolean {
+  const flag = parseNote(waybill.note || waybill.notes, 'vat_enabled');
+  return flag === '1' || (!flag && resolveVat(waybill) > 0);
+}
+
 export function resolveSurcharge(waybill: WaybillInventoryItem): number {
   const note = waybill.note || waybill.notes || '';
   if (note.includes('phu_phi=')) {

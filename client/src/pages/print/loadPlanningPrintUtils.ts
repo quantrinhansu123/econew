@@ -313,7 +313,7 @@ export function mapStackOntoTruckToPrintPayload(
         phuongXa: waybill ? resolveReceiverWard(waybill) : '',
         tenCtv: String((waybill as { ten_cty?: string | null })?.ten_cty || waybill?.ma_kh || parseContactName(waybill?.sender_info)).trim(),
         dv: 'TC',
-        matHang: resolveWaybillGoods(waybill),
+        matHang: row.cargo ? row.cargo.filter((item) => item.selected).map((item) => `${item.code} · ${item.count} kiện`).join('\n') : resolveWaybillGoods(waybill),
         matHangNote: '',
         noiTra: String(waybill?.dest_hub?.name || waybill?.receiver_address || parseContactName(waybill?.receiver_info)).trim(),
         soLuong: String(pkg),

@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+import { WaybillCargoItemDto } from './waybill-cargo-item.dto';
 
 export class CreateWaybillDto {
   @ApiProperty({ description: 'Số bill nhập tay' }) @IsString() @IsNotEmpty() waybill_code: string;
@@ -52,6 +54,8 @@ export class CreateWaybillDto {
   delivery_photo_url?: string;
   @ApiPropertyOptional({ description: 'Tỉnh đến của địa chỉ nhận' }) @IsOptional() @IsString() noi_den?: string;
   @ApiPropertyOptional({ description: 'Nội dung hàng / mặt hàng' }) @IsOptional() @IsString() noi_dung?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(300) @ValidateNested({ each: true }) @Type(() => WaybillCargoItemDto)
+  cargo_items?: WaybillCargoItemDto[];
   @ApiPropertyOptional({ description: 'Biển số xe lấy hàng — nhiều xe cách nhau bởi dấu phẩy' })
   @IsOptional()
   @IsString()

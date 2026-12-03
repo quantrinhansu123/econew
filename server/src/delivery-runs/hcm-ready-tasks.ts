@@ -8,7 +8,7 @@ export interface RunTask {
   split_id: string | null;
   trip_id: string | null;
   package_count: number;
-  delivery_status: 'AT_DEST_HUB' | 'DELIVERED';
+  delivery_status: 'IN_TRANSIT' | 'AT_DEST_HUB' | 'DELIVERED';
 }
 
 export type DeliveryRunTaskRef = Pick<RunTask, 'task_key' | 'waybill_id' | 'split_id'>;
@@ -37,13 +37,15 @@ export function findHcmReadyTasks(
       UNION ALL
       SELECT 'split:' || s.id, w.id, s.id, s.trip_id, s.package_count,
         w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at,
-        CASE WHEN s.load_status = 'DELIVERED' THEN 'DELIVERED' ELSE 'AT_DEST_HUB' END
+        CASE WHEN s.load_status = 'DELIVERED' THEN 'DELIVERED' WHEN t.status = 'IN_TRANSIT' THEN 'IN_TRANSIT' ELSE 'AT_DEST_HUB' END
       FROM eligible_bills w JOIN waybill_splits s ON s.waybill_id = w.id
       LEFT JOIN trips t ON t.id = s.trip_id
       WHERE s.package_count > 0 AND (
         (s.load_status = 'DELIVERED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status IN ('IN_TRANSIT', 'ARRIVED', 'COMPLETED')))
         OR (s.load_status = 'ARRIVED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status = 'ARRIVED') AND w.delivery_preparation_status = 'READY'
           AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB'))
+        OR (t.status = 'IN_TRANSIT' AND s.load_status IN ('DEPARTED', 'IN_TRANSIT')
+          AND w.delivery_preparation_status = 'READY' AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB'))
       )
     )
     SELECT tasks.* FROM tasks

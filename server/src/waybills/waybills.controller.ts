@@ -31,6 +31,7 @@ import { UpdateSplitLoadStatusDto } from './dto/update-split-load-status.dto';
 import { WaybillsService } from './waybills.service';
 import { UpdateWaybillPhotosDto } from './dto/update-waybill-photos.dto';
 import { UpdateWaybillPricingDto } from './dto/update-waybill-pricing.dto';
+import { UpdateWaybillVatDto } from './dto/update-waybill-vat.dto';
 import { UpdateWaybillBillingUnitDto } from './dto/update-waybill-billing-unit.dto';
 import { UpdateDeliveryPreparationDto } from './dto/update-delivery-preparation.dto';
 import { UpdateCodReconciliationDto } from './dto/update-cod-reconciliation.dto';
@@ -120,6 +121,12 @@ export class WaybillsController {
   @ApiOperation({ summary: 'Bulk update customer payment status for waybills' })
   bulkUpdateCustomerPaymentStatus(@Body() dto: BulkUpdateCustomerPaymentStatusDto, @CurrentUser() currentUser: UserEntity) {
     return this.waybillsService.bulkUpdateCustomerPaymentStatus(dto, currentUser);
+  }
+
+  @Patch('inventory/vat')
+  @RequireRoles(Roles.MANAGER, Roles.DIRECTOR)
+  updateVat(@Body() dto: UpdateWaybillVatDto, @CurrentUser() currentUser: UserEntity) {
+    return this.waybillsService.updateVat(dto.waybill_ids, dto.enabled, currentUser);
   }
 
   @Get('inventory')

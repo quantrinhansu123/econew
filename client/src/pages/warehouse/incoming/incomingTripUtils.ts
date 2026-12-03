@@ -213,9 +213,10 @@ export const formatTripDepartureDate = (trip: IncomingTrip) => {
   const date = new Date(source);
   if (Number.isNaN(date.getTime())) return { day: '—', time: '', full: 'Chưa có ngày' };
   return {
-    day: new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(date),
-    time: new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date),
+    day: new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric' }).format(date),
+    time: new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', hour12: false }).format(date),
     full: new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -231,12 +232,16 @@ export const filterTripsByDate = (trips: IncomingTrip[], filterDate: string) => 
   return trips.filter((trip) => getTripDateKey(trip) === filterDate);
 };
 
-export const filterTripsByDateRange = (trips: IncomingTrip[], fromDate: string, toDate: string) => {
+const departureDateKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+export const filterTripsByDateRange = (trips: IncomingTrip[], fromDate: string, toDate: string, field: 'departure' | 'arrival' = 'departure') => {
   if (!fromDate && !toDate) return trips;
   const from = fromDate || toDate;
   const to = toDate || fromDate;
   return trips.filter((trip) => {
-    const key = getTripDateKey(trip);
+    const departure = trip.departure_time ? new Date(trip.departure_time) : null;
+    const key = field === 'arrival' ? getTripDateKey(trip)
+      : departure && Number.isFinite(departure.getTime()) ? departureDateKey.format(departure) : null;
     if (!key) return false;
     return key >= from && key <= to;
   });

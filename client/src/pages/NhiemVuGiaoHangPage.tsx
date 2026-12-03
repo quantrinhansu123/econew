@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Building2, Columns3, CreditCard, Edit, History, Loader2, MapPin, PackageOpen, Phone, Printer, RefreshCw, Search, Truck } from 'lucide-react';
+import { AlertTriangle, Building2, Columns3, CreditCard, Download, Edit, History, Loader2, MapPin, PackageOpen, Phone, Printer, RefreshCw, Search, Truck } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ApiError, apiRequest } from '../lib/api';
 import { loadRemainingPages } from '../lib/loadRemainingPages';
@@ -17,6 +17,9 @@ import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/Confirm
 import DeliveryDispatchDialog from './delivery/last-mile/dialogs/DeliveryDispatchDialog';
 import { isDeliveryPlanningState, withDeliveryDispatch } from './delivery/last-mile/deliveryDispatch';
 import type { DeliveryDispatchInput } from './delivery/last-mile/types';
+import { mapWaybillsToPrintRows, saveInventoryPrintPayload } from './print/inventoryPrintUtils';
+import type { InventoryColumnId } from './warehouse/inventory/inventoryColumns';
+import HcmRunCreateForm, { type RunOptions } from './delivery/hcm-runs/HcmRunCreateForm';
 
 const WAREHOUSE = 1;
 const DRIVER = 4;
@@ -34,11 +37,16 @@ const normalizeStatus = (waybill: LastMileWaybill) => String(waybill.current_sta
 const normalizeList = <T,>(response: ListResponse<T> | T[]) =>
   Array.isArray(response) ? response : response.items || response.data || response.waybills || [];
 
-type DeliveryColumnId = 'waybill' | 'receiver' | 'trip' | 'packages' | 'actualWeight' | 'cbm' | 'payment' | 'preparationNote' | 'status' | 'actions';
+type DeliveryColumnId = 'waybill' | 'receiver' | 'sender' | 'phone' | 'address' | 'goods' | 'sentDate' | 'trip' | 'packages' | 'actualWeight' | 'cbm' | 'payment' | 'preparationNote' | 'status' | 'actions';
 
 const DELIVERY_COLUMNS: Array<{ id: DeliveryColumnId; label: string; width: string; required?: boolean }> = [
   { id: 'waybill', label: 'Vận đơn', width: 'minmax(145px,0.85fr)', required: true },
   { id: 'receiver', label: 'Người nhận', width: 'minmax(250px,1.6fr)' },
+  { id: 'sender', label: 'Người gửi', width: 'minmax(135px,0.8fr)' },
+  { id: 'phone', label: 'SĐT nhận', width: '110px' },
+  { id: 'address', label: 'Địa chỉ nhận', width: 'minmax(185px,1.1fr)' },
+  { id: 'goods', label: 'Nội dung hàng', width: 'minmax(150px,1fr)' },
+  { id: 'sentDate', label: 'Ngày gửi bill', width: '100px' },
   { id: 'trip', label: 'Chuyến / xe', width: 'minmax(210px,1.2fr)' },
   { id: 'packages', label: 'Số kiện', width: '90px' },
   { id: 'actualWeight', label: 'Kg thực tế', width: '100px' },
@@ -49,12 +57,21 @@ const DELIVERY_COLUMNS: Array<{ id: DeliveryColumnId; label: string; width: stri
   { id: 'actions', label: 'Thao tác', width: 'minmax(190px,auto)', required: true },
 ];
 const DELIVERY_COLUMN_STORAGE_KEY = 'eco_delivery_task_columns_v1';
-const defaultDeliveryColumnIds = DELIVERY_COLUMNS.map((column) => column.id);
+const defaultDeliveryColumnIds = DELIVERY_COLUMNS.filter((column) => !['sender', 'phone', 'address', 'goods', 'sentDate'].includes(column.id)).map((column) => column.id);
+const printColumnIds: Partial<Record<DeliveryColumnId, InventoryColumnId>> = {
+  waybill: 'waybill_code', receiver: 'receiver_info', sender: 'sender_info', phone: 'receiver_phone', address: 'receiver_address',
+  goods: 'bill_info', sentDate: 'received_at', trip: 'trip_label', packages: 'package_count', actualWeight: 'weight', cbm: 'volume',
+  payment: 'payment_type', preparationNote: 'user_note', status: 'delivery_processing',
+};
+const canPlanHcmTask = (waybill: LastMileWaybill) => Boolean(waybill.task_id && waybill.hcm_run_eligible
+  && waybill.delivery_preparation_status === 'READY' && ['IN_TRANSIT', 'AT_DEST_HUB'].includes(normalizeStatus(waybill)));
 
 const loadDeliveryColumnIds = (): DeliveryColumnId[] => {
   if (typeof window === 'undefined') return defaultDeliveryColumnIds;
   try {
-    const parsed = JSON.parse(localStorage.getItem(DELIVERY_COLUMN_STORAGE_KEY) || '[]') as DeliveryColumnId[];
+    const stored = localStorage.getItem(DELIVERY_COLUMN_STORAGE_KEY);
+    if (!stored) return defaultDeliveryColumnIds;
+    const parsed = JSON.parse(stored) as DeliveryColumnId[];
     const allowed = new Set(DELIVERY_COLUMNS.map((column) => column.id));
     const selected = parsed.filter((id) => allowed.has(id));
     for (const column of DELIVERY_COLUMNS) if (column.required && !selected.includes(column.id)) selected.push(column.id);
@@ -101,9 +118,12 @@ export default function NhiemVuGiaoHangPage() {
   const [resourcesHubId, setResourcesHubId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
   const [visibleColumnIds, setVisibleColumnIds] = useState<DeliveryColumnId[]>(loadDeliveryColumnIds);
   const [selectedHcmTasks, setSelectedHcmTasks] = useState<Record<string, string>>({});
+  const [hcmOptions, setHcmOptions] = useState<RunOptions | null>(null);
+  const [hcmLoading, setHcmLoading] = useState(false);
   const selectedTaskHubId = String(statusWaybill?.dest_hub_id || dispatchWaybill?.dest_hub_id || destHubId || (!isManager ? user?.hub_id : '') || '');
   const resourcesLoading = resourcesHubId !== selectedTaskHubId;
   const { routes, isLoading: routesLoading } = useDeliveryRoutes(true, selectedTaskHubId);
@@ -149,7 +169,7 @@ export default function NhiemVuGiaoHangPage() {
     if (preparationFilter && processingFilter !== preparationFilter) return false;
     return !tripFilter || String(waybill.trip_id || '') === tripFilter;
   }), [preparationFilter, tripFilter, waybills]);
-  const visibleHcmTasks = displayedWaybills.filter((waybill) => waybill.hcm_run_eligible && waybill.task_id);
+  const visibleHcmTasks = displayedWaybills.filter(canPlanHcmTask);
   const allHcmSelected = visibleHcmTasks.length > 0 && visibleHcmTasks.every((waybill) => selectedHcmTasks[waybill.task_id!]);
   const hcmSelectionCount = Object.keys(selectedHcmTasks).length;
 
@@ -164,9 +184,73 @@ export default function NhiemVuGiaoHangPage() {
       return next;
     });
   }
+
+  async function openHcmPlan() {
+    setHcmLoading(true);
+    setActionError('');
+    try {
+      setHcmOptions(await apiRequest<RunOptions>('/delivery-runs/options'));
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : 'Không tải được danh sách xe HCM.');
+    } finally { setHcmLoading(false); }
+  }
+
+  async function createHcmPlan(body: Record<string, unknown>) {
+    setHcmLoading(true);
+    setActionError('');
+    try {
+      const run = await apiRequest<{ id: string }>('/delivery-runs', { method: 'POST', body: { ...body, task_keys: Object.keys(selectedHcmTasks) } });
+      navigate(`/delivery/hcm-runs?run=${encodeURIComponent(run.id)}`);
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : 'Không tạo được kế hoạch chuyến HCM.');
+    } finally { setHcmLoading(false); }
+  }
   const dispatchManifestCount = useMemo(() => new Set(displayedWaybills
     .filter((waybill) => normalizeStatus(waybill) === 'OUT_FOR_DELIVERY' && waybill.delivery_assignment_type)
     .map((waybill) => `${waybill.route_code || ''}|${String(waybill.last_mile_license_plate || waybill.last_mile_truck?.bks || waybill.last_mile_truck?.license_plate || waybill.last_mile_vendor_id || waybill.last_mile_driver_id || '').trim().toUpperCase()}`)).size, [displayedWaybills]);
+
+  function filteredListPayload() {
+    const columns = visibleColumns.flatMap((column) => {
+      const id = printColumnIds[column.id];
+      return id ? [{ id, label: column.label }] : [];
+    });
+    const payload = mapWaybillsToPrintRows(displayedWaybills.map((waybill) => ({ ...waybill,
+      received_at: waybill.sent_date, weight: waybill.actual_weight ?? waybill.weight,
+    })), false, columns.map(({ id }) => id), Object.fromEntries(columns.map(({ id, label }) => [id, label])));
+    displayedWaybills.forEach((waybill, index) => {
+      const status = resolveDeliveryProcessingStatus(waybill);
+      payload.rows[index].delivery_processing = [status.title, status.detail].filter(Boolean).join(' · ');
+      payload.rows[index].user_note = status.note ?? '';
+    });
+    return { ...payload, source: 'delivery-tasks' as const, title: 'Danh sách nhiệm vụ giao hàng',
+      filterSummary: [`${displayedWaybills.length} dòng theo bộ lọc`, keyword.trim()].filter(Boolean).join(' · ') };
+  }
+
+  function printFilteredList() {
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) { setActionError('Trình duyệt đã chặn cửa sổ in.'); return; }
+    try {
+      saveInventoryPrintPayload(filteredListPayload());
+      tab.location.replace('/print/inventory-stock');
+    } catch {
+      tab.close();
+      setActionError('Không chuẩn bị được danh sách in.');
+    }
+  }
+
+  async function exportFilteredList() {
+    setExporting(true);
+    setActionError('');
+    try {
+      const { columns, rows } = filteredListPayload();
+      const { utils, writeFile } = await import('xlsx');
+      const workbook = utils.book_new();
+      utils.book_append_sheet(workbook, utils.aoa_to_sheet([columns.map(({ label }) => label), ...rows.map((row) => columns.map(({ id }) => row[id]))]), 'Nhiệm vụ giao hàng');
+      writeFile(workbook, 'nhiem-vu-giao-hang.xlsx', { compression: true });
+    } catch {
+      setActionError('Không xuất được Excel.');
+    } finally { setExporting(false); }
+  }
 
   const loadTasks = useCallback(async () => {
     window.clearTimeout(tasksLoadTimer.current);
@@ -384,17 +468,24 @@ export default function NhiemVuGiaoHangPage() {
             </div>}
           </div>
           <button type="button" disabled={!dispatchManifestCount} onClick={() => setPrintOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-[12px] font-extrabold text-white disabled:opacity-50"><Printer size={15}/>In bảng kê phát ({dispatchManifestCount})</button>
+          <button type="button" onClick={printFilteredList} disabled={loading || !displayedWaybills.length} className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-[12px] font-extrabold text-primary disabled:opacity-50"><Printer size={15} /> In danh sách đơn</button>
+          <button type="button" onClick={() => void exportFilteredList()} disabled={loading || exporting || !displayedWaybills.length} className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-[12px] font-extrabold text-emerald-700 disabled:opacity-50"><Download size={15} /> {exporting ? 'Đang xuất…' : 'Tải Excel'}</button>
           <button type="button" title="Làm mới" onClick={() => void loadTasks()} className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-white text-muted-foreground hover:text-primary"><RefreshCw size={16} /></button>
         </div>
         {hcmSelectionCount > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button type="button" disabled={hcmSelectionCount > 100} onClick={() => navigate('/delivery/hcm-runs', { state: { selectedHcmTasks } })} className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-bold text-white disabled:opacity-50">
-              <Truck size={15} /> Tạo chuyến giao HCM ({hcmSelectionCount})
+            <button type="button" disabled={hcmLoading || hcmSelectionCount > 100} onClick={() => void openHcmPlan()} className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-bold text-white disabled:opacity-50">
+              <Truck size={15} /> Lập kế hoạch chuyến HCM ({hcmSelectionCount})
             </button>
-            <button type="button" onClick={() => setSelectedHcmTasks({})} className="h-9 rounded-lg border border-border px-3 text-sm font-semibold">Bỏ chọn</button>
+            <button type="button" disabled={hcmLoading} onClick={() => { setSelectedHcmTasks({}); setHcmOptions(null); }} className="h-9 rounded-lg border border-border px-3 text-sm font-semibold">Bỏ chọn</button>
             {hcmSelectionCount > 100 && <span role="status" className="text-sm text-amber-700">Chọn tối đa 100 dòng mỗi lần.</span>}
           </div>
         )}
+        {hcmOptions && hcmSelectionCount > 0 && <section aria-label="Lập kế hoạch chuyến HCM" className="mt-3 space-y-2 rounded-xl border border-border bg-muted/10 p-3">
+          <button type="button" disabled={hcmLoading} className="text-xs font-bold text-muted-foreground underline" onClick={() => setHcmOptions(null)}>Đóng form tạo chuyến</button>
+          <HcmRunCreateForm options={hcmOptions} busy={hcmLoading || hcmSelectionCount > 100} selectedCount={hcmSelectionCount} onSubmit={(body) => void createHcmPlan(body)} />
+        </section>}
+        {actionError && !statusWaybill && !preparationWaybill && !dispatchWaybill && <p role="alert" className="mt-2 text-sm font-semibold text-red-700">{actionError}</p>}
         {!allowed && (
           <p className="mt-2 text-[12px] font-bold text-amber-700">
             Tài khoản cần quyền Tài xế / Điều phối / Quản lý để thao tác giao hàng.
@@ -474,8 +565,8 @@ export default function NhiemVuGiaoHangPage() {
                 style={deliveryGridStyle}
                 className="delivery-task-grid grid gap-2 border-b border-border px-3 py-2.5 last:border-b-0 hover:bg-slate-50/70 xl:items-center xl:gap-3"
               >
-                {canSelectHcm && <div className={waybill.hcm_run_eligible ? '' : 'hidden xl:block'}>
-                  {waybill.hcm_run_eligible && waybill.task_id && <input type="checkbox" className="h-4 w-4 accent-primary" aria-label={`Chọn xếp xe HCM cho ${waybill.waybill_code}${waybill.split_id ? ` · phần kiện #${waybill.split_id}` : ''}`}
+                {canSelectHcm && <div className={canPlanHcmTask(waybill) ? '' : 'hidden xl:block'}>
+                  {canPlanHcmTask(waybill) && waybill.task_id && <input type="checkbox" className="h-4 w-4 accent-primary" aria-label={`Chọn xếp xe HCM cho ${waybill.waybill_code}${waybill.split_id ? ` · phần kiện #${waybill.split_id}` : ''}`}
                     checked={Boolean(selectedHcmTasks[waybill.task_id])} onChange={(event) => selectHcmTasks([waybill], event.target.checked)} />}
                 </div>}
                 {visibleColumnIds.includes('waybill') && (
@@ -505,24 +596,29 @@ export default function NhiemVuGiaoHangPage() {
                 {visibleColumnIds.includes('receiver') && (
                 <div className="min-w-0 text-[12px]">
                   <p className="truncate font-bold text-foreground" title={waybill.receiver_info}>{waybill.receiver_info || '—'}</p>
-                  {(waybill.noi_dung || waybill.mat_hang) && (
+                  {!visibleColumnIds.includes('goods') && (waybill.noi_dung || waybill.mat_hang) && (
                     <p className="mt-1 flex min-w-0 items-center gap-1 font-bold text-slate-700" title={waybill.noi_dung || waybill.mat_hang || undefined}>
                       <PackageOpen size={12} className="shrink-0 text-primary" />
                       <span className="truncate">Hàng: {waybill.noi_dung || waybill.mat_hang}</span>
                     </p>
                   )}
-                  {waybill.receiver_address && (
+                  {!visibleColumnIds.includes('address') && waybill.receiver_address && (
                     <p className="mt-1 flex min-w-0 items-center gap-1 text-muted-foreground" title={waybill.receiver_address}>
                       <MapPin size={12} className="shrink-0" />
                       <span className="truncate">{waybill.receiver_address}</span>
                     </p>
                   )}
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-                    {waybill.receiver_phone && <span className="inline-flex items-center gap-1"><Phone size={11} />{waybill.receiver_phone}</span>}
-                    <span className="truncate">Gửi: {waybill.sender_name || waybill.sender_info || '—'}</span>
+                    {!visibleColumnIds.includes('phone') && waybill.receiver_phone && <span className="inline-flex items-center gap-1"><Phone size={11} />{waybill.receiver_phone}</span>}
+                    {!visibleColumnIds.includes('sender') && <span className="truncate">Gửi: {waybill.sender_name || waybill.sender_info || '—'}</span>}
                   </p>
                 </div>
                 )}
+                {visibleColumnIds.includes('sender') && <div className="text-xs">{waybill.sender_name || waybill.sender_info || '—'}</div>}
+                {visibleColumnIds.includes('phone') && <div className="text-xs">{waybill.receiver_phone || '—'}</div>}
+                {visibleColumnIds.includes('address') && <div className="break-words text-xs">{waybill.receiver_address || '—'}</div>}
+                {visibleColumnIds.includes('goods') && <div className="whitespace-pre-line break-words text-xs">{waybill.noi_dung || waybill.mat_hang || '—'}</div>}
+                {visibleColumnIds.includes('sentDate') && <div className="text-xs">{waybill.sent_date?.slice(0, 10).split('-').reverse().join('/') || '—'}</div>}
                 {visibleColumnIds.includes('trip') && (
                 <div className="min-w-0 text-[11px]">
                   <p className="truncate font-extrabold text-slate-700" title={waybill.trip_label || undefined}>

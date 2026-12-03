@@ -113,8 +113,8 @@ export class OrdersService {
     await this.ordersRepository.update({ id }, patch);
   }
 
-  async syncFromWaybill(id: string, values: WaybillOrderSync): Promise<void> {
-    await this.ordersRepository.update({ id }, values);
+  async syncFromWaybill(id: string, values: WaybillOrderSync, manager?: EntityManager): Promise<void> {
+    await (manager?.getRepository(OrderEntity) ?? this.ordersRepository).update({ id }, values);
   }
 
   private async generateUniqueCode(ordersRepository: Repository<OrderEntity> = this.ordersRepository): Promise<string> {

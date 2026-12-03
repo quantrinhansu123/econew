@@ -8,10 +8,11 @@ import './inventory-stock-list.css';
 export default function PrintInventoryStockPage() {
   const navigate = useNavigate();
   const sheets = useMemo(() => loadInventoryPrintPayloads(), []);
+  const delivery = sheets[0]?.source === 'delivery-tasks';
 
   useEffect(() => {
-    document.title = 'Danh sách tồn kho ECO';
-  }, []);
+    document.title = delivery ? 'Danh sách nhiệm vụ giao hàng ECO' : 'Danh sách tồn kho ECO';
+  }, [delivery]);
 
   const hasRows = useMemo(() => sheets.some((payload) => payload.rows.length), [sheets]);
 
@@ -42,7 +43,7 @@ export default function PrintInventoryStockPage() {
       <div className="inventory-print-toolbar mx-auto mb-3 flex max-w-[297mm] flex-wrap items-center justify-between gap-2 print:hidden">
         <button
           type="button"
-          onClick={() => navigate('/warehouse/inventory')}
+          onClick={() => navigate(delivery ? '/nhiem-vu-giao-hang' : '/warehouse/inventory')}
           className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-white px-3 text-[13px] font-bold"
         >
           <ArrowLeft size={16} />
@@ -54,7 +55,7 @@ export default function PrintInventoryStockPage() {
           className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-[13px] font-bold text-white"
         >
           <Printer size={16} />
-          In {sheets.length > 1 ? `${sheets.length} bản tồn` : 'danh sách tồn'} (A4)
+          In {delivery ? 'danh sách đơn' : sheets.length > 1 ? `${sheets.length} bản tồn` : 'danh sách tồn'} (A4)
         </button>
       </div>
       {sheets.map((sheet, index) => (

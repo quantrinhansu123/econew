@@ -35,6 +35,7 @@ interface IncomingTripsPageLayoutProps {
   onKeywordChange?: (value: string) => void;
   filterFromDate?: string;
   filterToDate?: string;
+  dateFilterLabel?: string;
   onFilterFromDateChange?: (value: string) => void;
   onFilterToDateChange?: (value: string) => void;
   vendorCodeOptions?: IncomingVendorCodeOption[];
@@ -68,6 +69,7 @@ export function IncomingTripsPageLayout({
   onKeywordChange,
   filterFromDate = '',
   filterToDate = '',
+  dateFilterLabel = 'Ngày đến',
   onFilterFromDateChange,
   onFilterToDateChange,
   vendorCodeOptions = [],
@@ -201,7 +203,7 @@ export function IncomingTripsPageLayout({
                   onFilterFromDateChange(from || '');
                   onFilterToDateChange(to || '');
                 }}
-                placeholder="Từ ngày - Đến ngày"
+                placeholder={dateFilterLabel}
                 className="w-full shrink-0 md:w-[18.5rem]"
               />
               {headerActions}
