@@ -41,6 +41,7 @@ const COLUMN_WIDTHS: Partial<Record<DispatchPrintColumnId, number>> = {
   tenCtv: 24,
   dv: 8,
   matHang: 28,
+  billGoods: 28,
   noiTra: 22,
   soLuong: 13,
   diaChiNhan: 42,

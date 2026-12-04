@@ -21,7 +21,8 @@ type PrintWaybill = Pick<LastMileWaybill, 'id' | 'task_id' | 'waybill_code' | 'c
   'last_mile_license_plate' | 'last_mile_truck' | 'last_mile_vendor_id' | 'last_mile_vendor' | 'last_mile_truck_id' |
   'last_mile_driver_id' | 'route_code' | 'last_mile_driver_name' | 'last_mile_driver' | 'dest_hub' | 'dest_hub_id' |
   'sent_date' | 'created_at' | 'sender_info' | 'receiver_info' | 'receiver_phone' | 'receiver_address' | 'noi_dung' |
-  'note' | 'cod_amount' | 'cost_amount' | 'trip_package_count' | 'package_count' | 'weight' | 'the_tich_m3' | 'volumetric_weight'>;
+  'note' | 'cod_amount' | 'cost_amount' | 'trip_package_count' | 'package_count' | 'weight' | 'the_tich_m3' | 'volumetric_weight' |
+  'bill_cargo_description' | 'loaded_cargo_description'>;
 type PrintInput = Pick<PrintWaybill, 'id' | 'waybill_code' | 'current_state'> & Partial<PrintWaybill>;
 interface RunPrintInfo { code: string; departure: string }
 
@@ -50,6 +51,10 @@ function buildGroups(waybills: PrintInput[], runInfo?: RunPrintInfo): DispatchGr
       waybill_id: waybill.task_id || `${waybill.id}-${index}`,
       loading_position: index + 1,
       loaded_at: waybill.sent_date || waybill.created_at || null,
+      dispatch_fields: {
+        so_luong: waybill.trip_package_count,
+        loaded_cargo_description: waybill.loaded_cargo_description,
+      },
       waybill: {
         id: waybill.id,
         waybill_code: waybill.waybill_code,
@@ -57,11 +62,12 @@ function buildGroups(waybills: PrintInput[], runInfo?: RunPrintInfo): DispatchGr
         receiver_info: waybill.receiver_info,
         receiver_phone: waybill.receiver_phone,
         receiver_address: waybill.receiver_address,
-        noi_dung: (waybill as { noi_dung?: string | null }).noi_dung,
+        noi_dung: waybill.noi_dung,
+        bill_cargo_description: waybill.bill_cargo_description,
         note: waybill.note,
         cod_amount: waybill.cod_amount,
         cost_amount: waybill.cost_amount,
-        package_count: waybill.trip_package_count ?? waybill.package_count,
+        package_count: waybill.package_count ?? waybill.trip_package_count,
         weight: waybill.weight,
         the_tich_m3: waybill.the_tich_m3,
         volumetric_weight: waybill.volumetric_weight,

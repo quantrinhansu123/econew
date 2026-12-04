@@ -48,10 +48,12 @@ function renderDispatchCell(id: DispatchPrintColumnId, row: DispatchPrintRow): R
       );
     case 'dv':
       return <td className={`${def.cssClass} col-center`}>{row.dv}</td>;
+    case 'billGoods':
+      return <div className="whitespace-pre-line">{row.billGoods}</div>;
     case 'matHang':
       return (
         <td className={def.cssClass}>
-          {row.matHang ? <div>{row.matHang}</div> : null}
+          {row.matHang ? <div className="whitespace-pre-line">{row.matHang}</div> : null}
           {row.matHangNote ? <div className="item-note">{row.matHangNote}</div> : null}
         </td>
       );
@@ -230,7 +232,7 @@ function renderFooterCells(
 
 export default function LoadPlanningPrintTemplate({ data }: Props) {
   const visibleColumnIds = resolveVisibleDispatchColumnIds(
-    data.visibleColumnIds ?? DISPATCH_PRINT_COLUMN_DEFS.map((col) => col.id),
+    data.visibleColumnIds ?? DISPATCH_PRINT_COLUMN_DEFS.filter((col) => col.id !== 'billGoods').map((col) => col.id),
     data.showPricing,
   );
 

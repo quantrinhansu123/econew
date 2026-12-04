@@ -9,6 +9,30 @@ import { buildManifestPrintExcelWorkbook } from './manifestPrintExcelUtils';
 import type { LoadPlanningManifest } from './types';
 
 describe('manifest print Excel workbook', () => {
+  it('exports separate original bill and loaded cargo columns when selected', () => {
+    const manifest: LoadPlanningManifest = {
+      id: 69,
+      manifest_waybills: [{
+        waybill_id: 10,
+        dispatch_fields: { so_luong: '2', loaded_cargo_description: 'A · 2 kiện' },
+        waybill: { id: 10, package_count: 8, noi_dung: 'A · 5 kiện\nB · 3 kiện' },
+      }],
+    };
+    const links = normalizeManifestPrintLinks(manifest);
+    const workbook = buildManifestPrintExcelWorkbook(
+      manifest,
+      groupManifestPrintLinksByDestination(manifest, links),
+      buildManifestPrintRows(links),
+      ['viTriHang', 'billGoods', 'matHang'],
+    );
+
+    const sheet = workbook?.Sheets['Bang ke phat hang'];
+    expect(sheet?.B4.v).toBe('ND hàng trên bill');
+    expect(sheet?.C4.v).toBe('ND hàng thực đi');
+    expect(sheet?.B5.v).toBe('A · 5 kiện\nB · 3 kiện');
+    expect(sheet?.C5.v).toBe('A · 2 kiện');
+  });
+
   it('matches the printable section layout and keeps COD as a formatted number', () => {
     const manifest: LoadPlanningManifest = {
       id: 69,

@@ -24,6 +24,7 @@ const meta: Partial<Record<DispatchSheetColumnId, DispatchSheetColumnMeta>> = {
   tenCtv: { id: 'tenCtv', fieldKey: 'ten_cty', minWidth: '120px' },
   dv: { id: 'dv', fieldKey: 'dv', readOnly: true, minWidth: '58px' },
   matHang: { id: 'matHang', fieldKey: 'mat_hang', readOnly: true, minWidth: '180px' },
+  billGoods: { id: 'billGoods', fieldKey: 'bill_cargo_description', readOnly: true, minWidth: '180px' },
   noiTra: { id: 'noiTra', fieldKey: 'noi_tra', readOnly: true, minWidth: '130px' },
   soLuong: { id: 'soLuong', fieldKey: 'so_luong', compositeLoai: true, minWidth: '90px' },
   diaChiNhan: { id: 'diaChiNhan', fieldKey: 'dia_chi', readOnly: true, phoneInAddress: true, minWidth: '300px' },
@@ -59,6 +60,7 @@ export const DISPATCH_SHEET_PRINT_WIDTHS: Partial<Record<DispatchSheetColumnId, 
   tenCtv: '7%',
   dv: '3%',
   matHang: '9%',
+  billGoods: '9%',
   noiTra: '7%',
   soLuong: '5%',
   diaChiNhan: '18%',
@@ -83,6 +85,6 @@ export const DISPATCH_SHEET_PRINT_WIDTHS: Partial<Record<DispatchSheetColumnId, 
 
 export function dispatchSheetHeaderClass(columnId: DispatchSheetColumnId): string {
   if (columnId === 'diaChiNhan') return 'dispatch-col-address';
-  if (columnId === 'matHang' || columnId === 'tenCtv' || columnId === 'noiTra' || columnId === 'ghiChu') return 'dispatch-col-item';
+  if (columnId === 'matHang' || columnId === 'billGoods' || columnId === 'tenCtv' || columnId === 'noiTra' || columnId === 'ghiChu') return 'dispatch-col-item';
   return '';
 }

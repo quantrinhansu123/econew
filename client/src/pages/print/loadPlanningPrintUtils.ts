@@ -154,7 +154,8 @@ function mapItemToDispatchRow(item: LoadPlanningBoardItem, showPricing: boolean)
     phuongXa: resolveVietnamWard(item.phuong_xa, item.dia_chi),
     tenCtv: fmt(item.ten_cty),
     dv: fmt(item.dv || 'TC'),
-    matHang: fmt(item.mat_hang || item.waybill_code),
+    matHang: item.loaded_cargo_description || (item.so_luong == null ? '' : `${item.so_luong} ${item.loai || 'kiện'}`),
+    billGoods: fmt(item.bill_cargo_description || item.mat_hang),
     matHangNote:
       item.mat_hang_note && item.mat_hang !== item.mat_hang_note && !isCarrierGoodsNote(String(item.mat_hang_note), item)
         ? fmt(item.mat_hang_note)
@@ -313,7 +314,10 @@ export function mapStackOntoTruckToPrintPayload(
         phuongXa: waybill ? resolveReceiverWard(waybill) : '',
         tenCtv: String((waybill as { ten_cty?: string | null })?.ten_cty || waybill?.ma_kh || parseContactName(waybill?.sender_info)).trim(),
         dv: 'TC',
-        matHang: row.cargo ? row.cargo.filter((item) => item.selected).map((item) => `${item.code} · ${item.count} kiện`).join('\n') : resolveWaybillGoods(waybill),
+        matHang: row.cargo
+          ? row.cargo.filter((item) => item.selected).map((item) => `${item.code} · ${item.count} kiện`).join('\n')
+          : pkg < totalPkg ? `${pkg} kiện` : resolveWaybillGoods(waybill),
+        billGoods: waybill?.bill_cargo_description || resolveWaybillGoods(waybill),
         matHangNote: '',
         noiTra: String(waybill?.dest_hub?.name || waybill?.receiver_address || parseContactName(waybill?.receiver_info)).trim(),
         soLuong: String(pkg),

@@ -9,6 +9,7 @@ export type DispatchPrintColumnId =
   | 'tenCtv'
   | 'dv'
   | 'matHang'
+  | 'billGoods'
   | 'noiTra'
   | 'soLuong'
   | 'diaChiNhan'
@@ -51,7 +52,8 @@ export const DISPATCH_PRINT_COLUMN_DEFS: DispatchPrintColumnDef[] = [
   { id: 'quanHuyen', label: 'Quận/Huyện', header: 'Quận/Huyện', cssClass: 'col-district', defaultVisible: false },
   { id: 'phuongXa', label: 'Phường/Xã', header: 'Phường/Xã', cssClass: 'col-ward', defaultVisible: false },
   { id: 'tenCtv', label: 'Tên CTY', header: 'Tên CTY', cssClass: 'col-company', defaultVisible: true },
-  { id: 'matHang', label: 'Mặt Hàng', header: 'Mặt Hàng', cssClass: 'col-item', defaultVisible: true },
+  { id: 'matHang', label: 'ND hàng thực đi', header: 'ND hàng thực đi', cssClass: 'col-item', defaultVisible: true },
+  { id: 'billGoods', label: 'ND hàng trên bill', header: 'ND hàng trên bill', cssClass: 'col-item', defaultVisible: false },
   { id: 'soLuong', label: 'Số Lượng', header: 'Số Lượng', cssClass: 'col-qty', align: 'center', defaultVisible: true, totalKey: 'soLuong' },
   { id: 'diaChiNhan', label: 'Địa chỉ nhận', header: 'Địa chỉ nhận', cssClass: 'col-recipient-address', defaultVisible: true },
   { id: 'tinhTrangGiaoHang', label: 'Tình trạng giao hàng', header: 'TÌNH TRẠNG\nGIAO HÀNG', cssClass: 'col-delivery-status', align: 'center', defaultVisible: true },
@@ -125,20 +127,6 @@ export function resolveVisibleDispatchColumnIds(
     ...selected.filter((id) => id !== 'viTriHang'),
   ];
   return ordered.length ? ordered : getDefaultVisibleDispatchColumnIds(canViewPricing);
-}
-
-export function toggleDispatchColumnId(
-  ids: DispatchPrintColumnId[],
-  columnId: DispatchPrintColumnId,
-  checked: boolean,
-  canViewPricing: boolean,
-): DispatchPrintColumnId[] {
-  const def = getDispatchColumnDef(columnId);
-  if (def.required) return resolveVisibleDispatchColumnIds(ids, canViewPricing);
-  const set = new Set(ids);
-  if (checked) set.add(columnId);
-  else set.delete(columnId);
-  return resolveVisibleDispatchColumnIds(Array.from(set), canViewPricing);
 }
 
 /** Legacy exports — giữ thứ tự cột mặc định cho code cũ nếu cần. */

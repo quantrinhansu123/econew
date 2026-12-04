@@ -9,6 +9,7 @@ export interface DispatchPrintRow {
   tenCtv: string;
   dv: string;
   matHang: string;
+  billGoods?: string;
   matHangNote: string;
   noiTra: string;
   soLuong: string;

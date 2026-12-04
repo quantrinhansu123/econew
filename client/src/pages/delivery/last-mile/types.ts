@@ -62,6 +62,8 @@ export interface LastMileWaybill {
   note?: string | null;
   noi_dung?: string | null;
   mat_hang?: string | null;
+  bill_cargo_description?: string | null;
+  loaded_cargo_description?: string | null;
   payment_type: PaymentType | string;
   cost_amount?: number | string | null;
   current_state: WaybillState | string;

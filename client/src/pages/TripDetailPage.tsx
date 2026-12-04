@@ -7,6 +7,7 @@ import { ApiError, apiRequest } from '../lib/api';
 import { formatMoney } from '../lib/formatMoney';
 import { FilterPanel } from '../components/ui/FilterPanel';
 import { FilterSelect } from '../components/ui/FilterSelect';
+import ColumnVisibilityDropdown from '../components/ui/ColumnVisibilityDropdown';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 import type { AuthUserProfile } from './login/types';
 import TripStatusActionDialog from './trips/dialogs/TripStatusActionDialog';
@@ -23,6 +24,7 @@ import type { AddWaybillsFormState, LoadPlanningManifest } from './warehouse/man
 import type { FilterOption, HubSummary, ListResponse, ManifestDetail, Trip, TripAction, TruckSummary, WaybillFilters, WaybillSummary } from './trips/types';
 import FinanceCashJournalPage from './FinanceCashJournalPage';
 import ManifestExpensesSection from './warehouse/manifests/dialogs/ManifestExpensesSection';
+import { resolveDispatchDefault, resolveManifestLoadedCargo } from './warehouse/manifests/manifestDispatchDefaults';
 
 const USER_PROFILE_KEY = 'eco_user_profile';
 const DRIVER = 4;
@@ -31,14 +33,18 @@ const ACCOUNTANT = 16;
 const MANAGER = 32;
 const DIRECTOR = 64;
 
-type WaybillColumnId = 'loading_position' | 'waybill_code' | 'package_count' | 'sender_info' | 'receiver_info' | 'origin_hub_id' | 'dest_hub_id' | 'current_state' | 'payment_type' | 'weight' | 'dimensions' | 'volumetric_weight' | 'actions';
+type WaybillColumnId = 'loading_position' | 'waybill_code' | 'package_count' | 'sender_info' | 'receiver_info' | 'bill_cargo_description' | 'loaded_cargo_description' | 'origin_hub_id' | 'dest_hub_id' | 'current_state' | 'payment_type' | 'weight' | 'dimensions' | 'volumetric_weight' | 'actions';
 
-const waybillHeaders: Array<{ id: WaybillColumnId; label: string; className?: string }> = [
+type WaybillColumn = { id: WaybillColumnId; label: string; className?: string; required?: boolean };
+
+const waybillHeaders: WaybillColumn[] = [
   { id: 'loading_position', label: 'Vị trí', className: 'w-[82px] text-center' },
-  { id: 'waybill_code', label: 'Mã vận đơn' },
+  { id: 'waybill_code', label: 'Mã vận đơn', required: true },
   { id: 'package_count', label: 'Số kiện', className: 'w-[84px] text-center' },
   { id: 'sender_info', label: 'Người gửi' },
   { id: 'receiver_info', label: 'Người nhận' },
+  { id: 'loaded_cargo_description', label: 'ND hàng thực đi', className: 'min-w-[180px]' },
+  { id: 'bill_cargo_description', label: 'ND hàng trên bill', className: 'min-w-[180px]' },
   { id: 'origin_hub_id', label: 'Hub đi' },
   { id: 'dest_hub_id', label: 'Hub đến' },
   { id: 'current_state', label: 'Trạng thái' },
@@ -48,6 +54,23 @@ const waybillHeaders: Array<{ id: WaybillColumnId; label: string; className?: st
   { id: 'volumetric_weight', label: 'TL quy đổi' },
   { id: 'actions', label: 'Thao tác', className: 'w-[128px] min-w-[128px]' },
 ];
+
+const WAYBILL_COLUMN_STORAGE_KEY = 'eco_trip_waybill_visible_columns_v1';
+const waybillHeaderById = new Map(waybillHeaders.map((header) => [header.id, header]));
+const defaultWaybillColumns = waybillHeaders.filter(({ id }) => id !== 'bill_cargo_description').map(({ id }) => id);
+
+function loadWaybillColumns(): WaybillColumnId[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(WAYBILL_COLUMN_STORAGE_KEY) ?? 'null');
+    if (Array.isArray(saved)) {
+      const ids = [...new Set(saved.filter((id): id is WaybillColumnId => waybillHeaderById.has(id)))];
+      if (ids.includes('waybill_code')) return ids;
+    }
+  } catch {
+    return defaultWaybillColumns;
+  }
+  return defaultWaybillColumns;
+}
 
 const getAvailableTripActions = (status?: string | null): TripAction[] => {
   switch (String(status || '')) {
@@ -115,6 +138,7 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
   const [actionError, setActionError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
+  const [waybillColumnIds, setWaybillColumnIds] = useState(loadWaybillColumns);
   const [detailManifest, setDetailManifest] = useState<ManifestDetail | null>(null);
   const [detailTruck, setDetailTruck] = useState<TruckSummary | null>(null);
   const [scheduleTrip, setScheduleTrip] = useState<Trip | null>(null);
@@ -159,14 +183,33 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
   }, [isAddWaybillsOpen, manifest?.id, addWaybillsForm.keyword, addWaybillsForm.page, addWaybillsForm.limit]);
 
   const allManifestWaybills = useMemo(() => {
-    const raw = manifest?.waybills || manifest?.manifest_waybills?.map(item => (item.waybill ? {
-      ...item.waybill,
-      loading_position: item.loading_position,
-      order_total_packages: item.waybill.order_total_packages ?? item.waybill.package_count,
-      package_count: item.dispatch_fields?.so_luong ?? item.waybill.package_count,
-    } : null)).filter(Boolean) as WaybillSummary[] | undefined || [];
+    const links = manifest?.manifest_waybills?.length
+      ? manifest.manifest_waybills
+      : (manifest?.waybills ?? []).map(waybill => ({ waybill, loading_position: waybill.loading_position, dispatch_fields: waybill.dispatch_fields }));
+    const raw = links.flatMap(link => {
+      const { waybill, loading_position, dispatch_fields } = link;
+      if (!waybill) return [];
+      const packageCount = dispatch_fields?.so_luong ?? waybill.package_count;
+      const billCargo = resolveDispatchDefault(link, 'bill_cargo_description');
+      const loadedCargo = resolveManifestLoadedCargo(link) ?? waybill.loaded_cargo_description;
+      return [{
+        ...waybill,
+        loading_position,
+        order_total_packages: waybill.order_total_packages ?? waybill.package_count,
+        package_count: packageCount,
+        bill_cargo_description: billCargo,
+        loaded_cargo_description: loadedCargo ?? (billCargo || formatNumber(packageCount, ' kiện')),
+      }];
+    });
     return [...raw].sort(compareLoadingPosition);
   }, [manifest]);
+
+  const visibleWaybillHeaders = waybillColumnIds.map(id => waybillHeaderById.get(id)!);
+
+  function updateWaybillColumns(ids: WaybillColumnId[]) {
+    setWaybillColumnIds(ids);
+    localStorage.setItem(WAYBILL_COLUMN_STORAGE_KEY, JSON.stringify(ids));
+  }
 
   const waybills = useMemo(() => {
     const keyword = filters.keyword.trim().toLowerCase();
@@ -393,6 +436,21 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
   }
 
   const costManifestId = trip?.manifest_id ?? manifest?.id ?? null;
+  const waybillRows = waybills.map((waybill, index) => {
+    const waybillId = String(waybill.id);
+    return {
+      key: waybill.id || waybill.waybill_code || index,
+      cells: getWaybillCells(waybill, hubs, {
+        isEditingManifest: manifestEditActive,
+        positionValue: positionDrafts[waybillId] ?? String(waybill.loading_position || index + 1),
+        packageValue: packageDrafts[waybillId] ?? String(waybill.package_count || 1),
+        onPositionChange: value => setPositionDrafts(prev => ({ ...prev, [waybillId]: value })),
+        onPackageChange: value => setPackageDrafts(prev => ({ ...prev, [waybillId]: value })),
+        onRemove: canEditTrip && trip?.status !== 'CANCELLED' ? confirmRemoveWaybill : undefined,
+        onCorrectStatus: canEditTrip ? confirmCorrectWaybillStatus : undefined,
+      }),
+    };
+  });
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2" onKeyDown={(event) => {
@@ -409,6 +467,15 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
             <button title="Mở bộ lọc" onClick={() => setIsFilterPanelOpen(true)} className="relative h-10 w-10 rounded-lg border border-primary/30 bg-blue-50 text-primary hover:bg-blue-100 flex items-center justify-center md:hidden"><Filter size={16} />{activeFilterCount > 0 && <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-bold text-white">{activeFilterCount}</span>}</button>
             {activeFilterCount > 0 && <div className="order-last basis-full md:order-none md:basis-auto"><button onClick={clearFilters} className="h-9 rounded-lg border border-red-200 bg-red-50 px-3 text-[13px] font-bold text-red-500 transition-colors hover:bg-red-100 md:h-10">× Xóa {activeFilterCount} bộ lọc</button></div>}
             <div className="hidden flex-1 md:block" />
+            {manifest && <ColumnVisibilityDropdown
+              options={waybillHeaders}
+              value={waybillColumnIds}
+              onChange={updateWaybillColumns}
+              heading="Cột hiển thị"
+              title="Chọn cột hiển thị trên chi tiết chuyến"
+              triggerLabel="Cột"
+              className="order-1 md:order-none"
+            />}
             {canUpdateCosts && <button disabled={!costManifestId} title={costManifestId ? 'Mở chi tiết bảng kê để nhập chi phí' : 'Chuyến chưa có bảng kê'} onClick={() => costManifestId && (onClose ? setExpenseView('manifest') : navigate(`/warehouse/manifests?openManifestId=${encodeURIComponent(String(costManifestId))}`))} className="h-10 rounded-lg bg-primary px-3 text-[13px] font-bold text-white hover:bg-primary/90 disabled:opacity-40"><span className="hidden md:inline">+ Chi phí chuyến</span><Fuel className="md:hidden" size={16} /></button>}
           </div>
           <div className="hidden md:flex flex-wrap items-center gap-2">
@@ -423,8 +490,33 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
 
         {isLoading ? <StateBlock icon={<Loader2 className="animate-spin" size={28} />} title="Đang tải chi tiết chuyến xe" description="Hệ thống đang lấy dữ liệu thật từ API." /> : error ? <StateBlock icon={<AlertTriangle size={28} />} title="Không tải được dữ liệu" description={error} /> : !trip ? <StateBlock icon={<TruckIcon size={28} />} title="Không tìm thấy chuyến xe" description="Kiểm tra lại mã chuyến hoặc quyền truy cập." /> : !waybills.length ? <StateBlock icon={<Package size={28} />} title="Chưa có vận đơn phù hợp" description="Bảng kê chưa có vận đơn hoặc bộ lọc không có kết quả." /> : (
           <div className="flex-1 min-h-0 overflow-auto custom-scrollbar">
-            <table className="hidden md:table w-full min-w-[1380px] text-left border-collapse"><thead className="sticky top-0 z-10 bg-slate-100 text-[11px] uppercase tracking-wider text-slate-600"><tr>{waybillHeaders.map(header => <th key={header.id} className={clsx('px-4 py-2.5 font-bold border-r border-border last:border-r-0', header.className)}>{header.label}</th>)}</tr></thead><tbody>{waybills.map((waybill, index) => <tr key={waybill.id || waybill.waybill_code || index} className="border-b border-border hover:bg-muted/10 transition-colors">{waybillHeaders.map(header => renderWaybillCell(header.id, waybill, hubs, { isEditingManifest: manifestEditActive, positionDrafts: { ...positionDrafts, [String(waybill.id)]: positionDrafts[String(waybill.id)] ?? String(waybill.loading_position || index + 1) }, packageDrafts: { ...packageDrafts, [String(waybill.id)]: packageDrafts[String(waybill.id)] ?? String(waybill.package_count || 1) }, onPositionChange: (waybillId, value) => setPositionDrafts(prev => ({ ...prev, [waybillId]: value })), onPackageChange: (waybillId, value) => setPackageDrafts(prev => ({ ...prev, [waybillId]: value })), onRemove: canEditTrip && String(trip.status || '') !== 'CANCELLED' ? confirmRemoveWaybill : undefined, onCorrectStatus: canEditTrip ? confirmCorrectWaybillStatus : undefined }))}</tr>)}</tbody></table>
-            <div className="grid gap-3 p-3 md:hidden">{waybills.map((waybill, index) => <WaybillMobileCard key={waybill.id || waybill.waybill_code || index} waybill={waybill} hubs={hubs} isEditingManifest={manifestEditActive} positionValue={positionDrafts[String(waybill.id)] ?? String(waybill.loading_position || index + 1)} onPositionChange={value => setPositionDrafts(prev => ({ ...prev, [String(waybill.id)]: value }))} onRemove={canEditTrip && String(trip.status || '') !== 'CANCELLED' ? confirmRemoveWaybill : undefined} onCorrectStatus={canEditTrip ? confirmCorrectWaybillStatus : undefined} />)}</div>
+            <table className="hidden w-full border-collapse text-left md:table">
+              <thead className="sticky top-0 z-10 bg-slate-100 text-[11px] uppercase tracking-wider text-slate-600">
+                <tr>
+                  {visibleWaybillHeaders.map(header => (
+                    <th key={header.id} scope="col" className={clsx('whitespace-nowrap border-r border-border px-4 py-2.5 font-bold last:border-r-0', header.className)}>
+                      {header.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {waybillRows.map(({ key, cells }) => (
+                  <tr key={key} className="border-b border-border transition-colors hover:bg-muted/10">
+                    {visibleWaybillHeaders.map(({ id }) => (
+                      <td key={id} className={clsx('border-r border-border px-4 py-3 align-top text-[13px] last:border-r-0', (id === 'loading_position' || id === 'package_count') && 'text-center')}>
+                        {cells[id]}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="grid gap-3 p-3 md:hidden">
+              {waybillRows.map(({ key, cells }) => (
+                <WaybillMobileCard key={key} cells={cells} columns={visibleWaybillHeaders} />
+              ))}
+            </div>
           </div>
         )}
 
@@ -504,22 +596,16 @@ function waybillTotalPackages(waybill: WaybillSummary) {
   return waybill.order_total_packages ?? waybill.package_count;
 }
 
-function ReceiverWithGoods({ waybill, align = 'left' }: { waybill: WaybillSummary; align?: 'left' | 'right' }) {
-  const goodsContent = String(waybill.noi_dung || '').trim();
-  return (
-    <div className={align === 'right' ? 'text-right' : 'text-left'}>
-      <div>{waybill.receiver_info || '—'}</div>
-      {goodsContent ? (
-        <div className="mt-1 border-t border-slate-200 pt-1 text-[12px] text-slate-600">
-          <span className="font-extrabold text-slate-700">Nội dung hàng:</span> {goodsContent}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function renderWaybillCell(column: WaybillColumnId, waybill: WaybillSummary, hubs: HubSummary[], edit: { isEditingManifest: boolean; positionDrafts: Record<string, string>; packageDrafts: Record<string, string>; onPositionChange: (waybillId: string, value: string) => void; onPackageChange: (waybillId: string, value: string) => void; onRemove?: (waybill: WaybillSummary) => void; onCorrectStatus?: (waybill: WaybillSummary) => void }) {
-  const waybillId = String(waybill.id);
+function getWaybillCells(waybill: WaybillSummary, hubs: HubSummary[], edit: {
+  isEditingManifest: boolean;
+  positionValue: string;
+  packageValue: string;
+  onPositionChange: (value: string) => void;
+  onPackageChange: (value: string) => void;
+  onRemove?: (waybill: WaybillSummary) => void;
+  onCorrectStatus?: (waybill: WaybillSummary) => void;
+}): Record<WaybillColumnId, ReactNode> {
+  const billCode = waybill.waybill_code || waybill.id;
   const canCorrect = ['DELIVERED', 'RETURNED'].includes(String(waybill.current_state || ''));
   const packageComparison = (
     <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap font-bold">
@@ -528,9 +614,9 @@ function renderWaybillCell(column: WaybillColumnId, waybill: WaybillSummary, hub
           type="number"
           min="1"
           step="1"
-          aria-label={`Số kiện thực đi ${waybill.waybill_code || waybillId}`}
-          value={edit.packageDrafts[waybillId] || ''}
-          onChange={event => edit.onPackageChange(waybillId, event.target.value)}
+          aria-label={`Số kiện thực đi ${billCode}`}
+          value={edit.packageValue}
+          onChange={event => edit.onPackageChange(event.target.value)}
           className="h-8 w-14 rounded-lg border border-violet-300 bg-violet-50 px-1 text-center text-[12px] font-extrabold outline-none focus:border-violet-500"
         />
       ) : <span>{formatNumber(waybill.package_count)}</span>}
@@ -538,12 +624,14 @@ function renderWaybillCell(column: WaybillColumnId, waybill: WaybillSummary, hub
       <span title="Tổng số kiện của bill">{formatNumber(waybillTotalPackages(waybill))}</span>
     </div>
   );
-  const content: Record<WaybillColumnId, ReactNode> = {
-    loading_position: edit.isEditingManifest ? <input type="number" min="1" step="1" aria-label={`Vị trí ${waybill.waybill_code || waybillId}`} value={edit.positionDrafts[waybillId] || ''} onChange={event => edit.onPositionChange(waybillId, event.target.value)} className="h-8 w-16 rounded-lg border border-amber-300 bg-amber-50 px-2 text-center text-[12px] font-extrabold outline-none focus:border-amber-500" /> : <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-lg bg-yellow-200 px-2 text-[12px] font-extrabold text-slate-900">{waybill.loading_position || '—'}</span>,
+  return {
+    loading_position: edit.isEditingManifest ? <input type="number" min="1" step="1" aria-label={`Vị trí ${billCode}`} value={edit.positionValue} onChange={event => edit.onPositionChange(event.target.value)} className="h-8 w-16 rounded-lg border border-amber-300 bg-amber-50 px-2 text-center text-[12px] font-extrabold outline-none focus:border-amber-500" /> : <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-lg bg-yellow-200 px-2 text-[12px] font-extrabold text-slate-900">{waybill.loading_position || '—'}</span>,
     waybill_code: <span className="font-extrabold text-primary">{waybill.waybill_code || '—'}</span>,
     package_count: packageComparison,
     sender_info: waybill.sender_info || '—',
-    receiver_info: <ReceiverWithGoods waybill={waybill} />,
+    receiver_info: waybill.receiver_info || '—',
+    bill_cargo_description: <CargoContent value={waybill.bill_cargo_description} />,
+    loaded_cargo_description: <CargoContent value={waybill.loaded_cargo_description} />,
     origin_hub_id: <HubBadge hubs={hubs} id={waybill.origin_hub_id} />,
     dest_hub_id: <HubBadge hubs={hubs} id={waybill.dest_hub_id} />,
     current_state: <WaybillStatusBadge status={waybill.current_state} />,
@@ -553,15 +641,34 @@ function renderWaybillCell(column: WaybillColumnId, waybill: WaybillSummary, hub
     volumetric_weight: formatNumber(waybill.volumetric_weight, ' kg'),
     actions: <div className="flex gap-1"><IconButton icon={<Eye size={15} />} title="Xem" />{canCorrect && edit.onCorrectStatus && <IconButton icon={<RotateCcw size={15} />} title="Sửa trạng thái giao hàng" onClick={() => edit.onCorrectStatus?.(waybill)} />}{edit.onRemove && <IconButton icon={<Trash2 size={15} />} title="Bỏ khỏi chuyến" onClick={() => edit.onRemove?.(waybill)} danger />}</div>,
   };
-  return <td key={column} className={clsx('px-4 py-3 border-r border-border last:border-r-0 text-[13px] align-top', column === 'package_count' && 'text-center')}>{content[column]}</td>;
 }
 
-function WaybillMobileCard({ waybill, hubs, isEditingManifest, positionValue, onPositionChange, onRemove, onCorrectStatus }: { waybill: WaybillSummary; hubs: HubSummary[]; isEditingManifest: boolean; positionValue: string; onPositionChange: (value: string) => void; onRemove?: (waybill: WaybillSummary) => void; onCorrectStatus?: (waybill: WaybillSummary) => void }) {
-  const canCorrect = ['DELIVERED', 'RETURNED'].includes(String(waybill.current_state || ''));
-  return <article className="rounded-2xl border border-border bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-3"><div><p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Vận đơn</p><h3 className="text-base font-extrabold text-primary">{waybill.waybill_code || '—'}</h3></div><WaybillStatusBadge status={waybill.current_state} /></div><div className="mt-4 grid gap-2 text-[13px]"><Line label="Vị trí xếp" value={isEditingManifest ? <input type="number" min="1" step="1" value={positionValue} onChange={event => onPositionChange(event.target.value)} className="h-8 w-16 rounded-lg border border-amber-300 bg-amber-50 px-2 text-center font-extrabold" /> : <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-lg bg-yellow-200 px-2 text-[12px] font-extrabold text-slate-900">{waybill.loading_position || '—'}</span>} /><Line label="Số kiện chuyến / tổng bill" value={`${formatNumber(waybill.package_count)} / ${formatNumber(waybillTotalPackages(waybill))}`} /><Line label="Người gửi" value={waybill.sender_info || '—'} /><Line label="Người nhận" value={<ReceiverWithGoods waybill={waybill} align="right" />} /><Line label="Hub đi" value={<HubBadge hubs={hubs} id={waybill.origin_hub_id} />} /><Line label="Hub đến" value={<HubBadge hubs={hubs} id={waybill.dest_hub_id} />} /><Line label="Thanh toán" value={<PaymentBadge value={waybill.payment_type} />} /><Line label="Cân nặng" value={formatNumber(waybill.weight, ' kg')} /><Line label="Kích thước" value={`${formatNumber(waybill.length)} × ${formatNumber(waybill.width)} × ${formatNumber(waybill.height)}`} /><Line label="TL quy đổi" value={formatNumber(waybill.volumetric_weight, ' kg')} /></div><div className="mt-4 flex gap-2"><IconButton icon={<Eye size={15} />} title="Xem" />{canCorrect && onCorrectStatus && <IconButton icon={<RotateCcw size={15} />} title="Sửa trạng thái giao hàng" onClick={() => onCorrectStatus(waybill)} />}{onRemove && <IconButton icon={<Trash2 size={15} />} title="Bỏ khỏi chuyến" onClick={() => onRemove(waybill)} danger />}</div></article>;
+function CargoContent({ value }: { value?: string | null }) {
+  return <span className="inline-block max-w-[260px] whitespace-pre-line [overflow-wrap:anywhere]">{value?.trim() || '—'}</span>;
+}
+
+function WaybillMobileCard({ cells, columns }: { cells: Record<WaybillColumnId, ReactNode>; columns: WaybillColumn[] }) {
+  const fields = columns.filter(({ id }) => id !== 'waybill_code' && id !== 'current_state' && id !== 'actions');
+  return (
+    <article className="rounded-2xl border border-border bg-white p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Vận đơn</p>
+          <h3 className="text-base">{cells.waybill_code}</h3>
+        </div>
+        {columns.some(({ id }) => id === 'current_state') && cells.current_state}
+      </div>
+      {fields.length > 0 && <div className="mt-4 grid gap-2 text-[13px]">
+        {fields.map(({ id, label }) => (
+          <Line key={id} label={id === 'package_count' ? 'Số kiện chuyến / tổng bill' : label} value={cells[id]} />
+        ))}
+      </div>}
+      {columns.some(({ id }) => id === 'actions') && <div className="mt-4">{cells.actions}</div>}
+    </article>
+  );
 }
 function Info({ label, value }: { label: string; value: ReactNode }) { return <div className="min-w-0"><p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{label}</p><div className="mt-1 truncate font-bold text-foreground">{value}</div></div>; }
-function Line({ label, value }: { label: string; value: ReactNode }) { return <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/5 px-3 py-2"><span className="text-muted-foreground">{label}</span><span className="text-right font-bold text-foreground">{value}</span></div>; }
+function Line({ label, value }: { label: string; value: ReactNode }) { return <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/5 px-3 py-2"><span className="text-muted-foreground">{label}</span><span className="min-w-0 text-right font-bold text-foreground [overflow-wrap:anywhere]">{value}</span></div>; }
 function IconButton({ icon, title, onClick, danger = false }: { icon: ReactNode; title: string; onClick?: () => void; danger?: boolean }) { return <button type="button" title={title} onClick={onClick} className={clsx('rounded-lg border bg-white p-2 hover:bg-muted', danger ? 'border-red-200 text-red-500 hover:text-red-700' : 'border-border text-muted-foreground hover:text-primary')}>{icon}</button>; }
 function TripStatusBadge({ status }: { status?: string | null }) { return <span className={clsx('inline-flex rounded-full border px-2.5 py-1 text-[11px] font-extrabold', statusConfig[String(status || '')] || 'border-border bg-muted text-muted-foreground')}>{tripStatusLabel(status)}</span>; }
 function WaybillStatusBadge({ status }: { status?: string | null }) { return <span className={clsx('inline-flex rounded-full border px-2.5 py-1 text-[11px] font-extrabold', waybillStatusConfig[String(status || '')] || 'border-border bg-muted text-muted-foreground')}>{status || '—'}</span>; }

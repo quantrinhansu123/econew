@@ -20,10 +20,12 @@ export type DispatchLink = {
     receiver_ward?: string | null;
     noi_den?: string | null;
     noi_dung?: string | null;
+    bill_cargo_description?: string | null;
     note?: string | null;
     cod_amount?: number | string | null;
     cost_amount?: number | string | null;
     package_count?: number | string | null;
+    order_total_packages?: number | string | null;
     weight?: number | string | null;
     the_tich_m3?: number | string | null;
     volumetric_weight?: number | string | null;
@@ -54,6 +56,7 @@ export type DispatchFieldKey =
   | 'ten_cty'
   | 'dv'
   | 'mat_hang'
+  | 'bill_cargo_description'
   | 'noi_tra'
   | 'so_luong'
   | 'loai'
@@ -195,6 +198,8 @@ export function resolveDispatchDefault(link: DispatchLink, key: DispatchFieldKey
       return resolveDispatchService(waybill);
     case 'mat_hang':
       return resolveGoodsContent(waybill) || blank(waybill?.waybill_code);
+    case 'bill_cargo_description':
+      return blank(waybill?.bill_cargo_description) || resolveGoodsContent(waybill);
     case 'noi_tra':
       return resolveDispatchDeliveryInstruction(waybill);
     case 'so_luong':
@@ -231,10 +236,10 @@ export function getDispatchCellValue(
   key: DispatchFieldKey,
 ): string {
   if (key === 'mat_hang') {
-    const actual = resolveManifestLoadedCargo(link);
+    const actual = resolveManifestLoadedCargo(link, rows[rowKey]);
     if (actual !== undefined) return actual;
   }
-  if (key === 'ngay_boc' || key === 'dv' || key === 'noi_tra' || key === 'trang_thai_giao' || key === 'ngay_hoan_thanh') {
+  if (key === 'bill_cargo_description' || key === 'ngay_boc' || key === 'dv' || key === 'noi_tra' || key === 'trang_thai_giao' || key === 'ngay_hoan_thanh') {
     return resolveDispatchDefault(link, key);
   }
   const saved = rows[rowKey]?.[key];
@@ -242,9 +247,16 @@ export function getDispatchCellValue(
   return key === 'ghi_chu_bill' ? resolveWaybillDisplayNote(value) : value;
 }
 
-export function resolveManifestLoadedCargo(link: DispatchLink): string | undefined {
+export function resolveManifestLoadedCargo(link: DispatchLink, fields?: ManifestDispatchFields): string | undefined {
+  const dispatch = fields ?? link.dispatch_fields ?? link.waybill?.dispatch_fields;
   const loaded = link.dispatch_fields?.loaded_cargo_description ?? link.waybill?.dispatch_fields?.loaded_cargo_description;
-  return loaded !== undefined ? blank(loaded) || '—' : undefined;
+  if (loaded != null) return blank(loaded) || '—';
+  const quantity = blank(dispatch?.so_luong ?? link.waybill?.package_count);
+  const totalPackages = link.waybill?.order_total_packages ?? link.waybill?.package_count;
+  if (quantity && Number(quantity) < Number(totalPackages)) {
+    return `${quantity} ${blank(dispatch?.loai) || 'kiện'}`;
+  }
+  return undefined;
 }
 
 export function computeDispatchTotals(

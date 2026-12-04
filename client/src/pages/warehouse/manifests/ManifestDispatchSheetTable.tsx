@@ -204,10 +204,11 @@ export default function ManifestDispatchSheetTable({
       && allocatedPackages < totalPackages;
     const isRedText = columnId === 'noiTra' || columnId === 'tangHaThuKhach' || columnId === 'ghiChu' || columnId === 'tinhTrangGiaoHang';
     const alignClass = meta.money || columnId === 'kg' || columnId === 'm3' ? 'text-right' : 'text-center';
+    const isCargoColumn = columnId === 'matHang' || columnId === 'billGoods';
 
     if (readOnly || meta.readOnly || !onCellChange) {
       return (
-        <div className={`${readOnly ? 'min-h-0 px-1 py-1 text-[10px] leading-tight' : 'min-h-[50px] px-1.5 py-2 text-[12px]'} font-semibold ${alignClass} ${columnId === 'matHang' ? 'whitespace-pre-line break-words' : ''} ${isRedText || meta.money ? 'font-black text-red-600' : ''} ${isPartial && (columnId === 'kg' || columnId === 'm3') ? 'bg-amber-50 font-black text-slate-950' : ''}`}>
+        <div className={`${readOnly ? 'min-h-0 px-1 py-1 text-[10px] leading-tight' : 'min-h-[50px] px-1.5 py-2 text-[12px]'} font-semibold ${alignClass} ${isCargoColumn ? 'whitespace-pre-line break-words' : ''} ${isRedText || meta.money ? 'font-black text-red-600' : ''} ${isPartial && (columnId === 'kg' || columnId === 'm3') ? 'bg-amber-50 font-black text-slate-950' : ''}`}>
           {displayValue}
         </div>
       );

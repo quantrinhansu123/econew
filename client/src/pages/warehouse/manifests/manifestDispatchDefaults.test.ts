@@ -7,14 +7,23 @@ const link = (waybill: DispatchLink['waybill']): DispatchLink => ({
 });
 
 describe('manifest dispatch bill-backed columns', () => {
-  it('prints the cargo actually loaded on this trip even when saved fields show the full bill', () => {
+  it('separates loaded cargo from the original bill and ignores stale saved fields', () => {
     const row = {
       ...link({ id: 10, noi_dung: 'A · 5 kiện\nB · 3 kiện' }),
       dispatch_fields: { loaded_cargo_description: 'A · 2 kiện' },
     };
-    const saved = { '10': { mat_hang: 'A · 5 kiện\nB · 3 kiện' } };
+    const saved = { '10': { mat_hang: 'A · 5 kiện\nB · 3 kiện', bill_cargo_description: 'A · 2 kiện' } };
     expect(getDispatchCellValue(saved, row, '10', 'mat_hang')).toBe('A · 2 kiện');
+    expect(getDispatchCellValue(saved, row, '10', 'bill_cargo_description')).toBe('A · 5 kiện\nB · 3 kiện');
     expect(getDispatchCellValue(saved, { ...row, dispatch_fields: { loaded_cargo_description: '' } }, '10', 'mat_hang')).toBe('—');
+  });
+
+  it('uses only the actual quantity for a legacy partial load without cargo allocations', () => {
+    const row = link({ id: 10, noi_dung: 'Hàng mẫu', package_count: 8 });
+    const saved = { '10': { mat_hang: 'Hàng mẫu', so_luong: '2' } };
+
+    expect(getDispatchCellValue(saved, row, '10', 'mat_hang')).toBe('2 kiện');
+    expect(getDispatchCellValue(saved, row, '10', 'bill_cargo_description')).toBe('Hàng mẫu');
   });
   it('uses the bill sent date instead of a stale saved loading date', () => {
     const row = link({

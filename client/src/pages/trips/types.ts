@@ -14,6 +14,9 @@ export interface WaybillSummary {
   sender_info?: string | null;
   receiver_info?: string | null;
   noi_dung?: string | null;
+  bill_cargo_description?: string | null;
+  loaded_cargo_description?: string | null;
+  dispatch_fields?: Record<string, string | number | null | undefined> | null;
   order_total_packages?: number | string | null;
   weight?: number | string | null;
   length?: number | string | null;
