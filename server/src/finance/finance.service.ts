@@ -21,7 +21,7 @@ import { QueryReconciliationsDto } from './dto/query-reconciliations.dto';
 import { UpdateCashFundDto } from './dto/update-cash-fund.dto';
 import { UpdateReconciliationDto } from './dto/update-reconciliation.dto';
 import { UpdateRemittanceStatusDto } from './dto/update-remittance-status.dto';
-import { TREASURY_PENDING } from './payment-proposal';
+import { PROPOSAL_STATUS, RESUBMITTED_STATUS, TREASURY_PENDING } from './payment-proposal';
 import { FinanceReconciliationEntity } from './reconciliation.entity';
 
 type Scope = { hubId?: string; canViewSystem: boolean; canViewProfit: boolean };
@@ -542,7 +542,7 @@ export class FinanceService {
     const params: unknown[] = [];
     const where: string[] = [];
     const legacyPending = `pr.status IN ('PENDING_ACCOUNTANT', 'PENDING_DIRECTOR') AND pr.cash_journal_entry_id IS NULL`;
-    const statusSql = `CASE WHEN ${legacyPending} THEN 'PENDING_TREASURY' ELSE pr.status END`;
+    const statusSql = `CASE WHEN ${legacyPending} THEN '${PROPOSAL_STATUS}' ELSE pr.status END`;
     const addParam = (value: unknown) => {
       params.push(value);
       return `$${params.length}`;
@@ -622,7 +622,8 @@ export class FinanceService {
       LEFT JOIN vendors v ON v.id = pr.vendor_id
       LEFT JOIN cash_funds f ON f.id = pr.fund_id AND NOT (${legacyPending})
       ${whereSql}
-      ORDER BY pr.request_date DESC, pr.id DESC
+      ORDER BY CASE WHEN (${statusSql}) IN ('${PROPOSAL_STATUS}', '${RESUBMITTED_STATUS}') THEN 0 ELSE 1 END,
+        pr.request_date DESC, pr.id DESC
       LIMIT 300
     `, params) as Array<Record<string, unknown>>;
 
