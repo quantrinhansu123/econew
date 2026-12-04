@@ -18,6 +18,7 @@ import {
   resolveBillingUnit,
   resolveBillingQtyDetail,
   resolveCongSg,
+  resolveRemainingCargo,
   resolveCustomerName,
   resolveDeliveryStaff,
   resolveFreight,
@@ -106,6 +107,7 @@ const EXCEL_COLUMN_WIDTHS: Partial<Record<InventoryColumnId, number>> = {
   waybill_code: 21,
   bill_info: 24,
   cong_sg: 25,
+  cargo_remaining: 25,
   service_type: 16,
   trip_label: 20,
   delivery_staff: 22,
@@ -415,6 +417,8 @@ function inventoryExcelCellValue(
         : formatInventoryDate(waybill.received_at || waybill.created_at);
     case 'cong_sg':
       return resolveCongSg(waybill);
+    case 'cargo_remaining':
+      return resolveRemainingCargo(waybill);
     case 'customer_name':
       return resolveCustomerName(waybill);
     case 'waybill_code':

@@ -116,6 +116,7 @@ export const INVENTORY_PRINT_COLUMN_WIDTHS: Partial<Record<InventoryColumnId, nu
   barcode: 12,
   bill_info: 9,
   cong_sg: 8,
+  cargo_remaining: 8,
   service_type: 4,
   trip_label: 6,
   loaded_at: 5,
@@ -165,6 +166,7 @@ export function getInventoryPrintColumnWidth(colId: InventoryColumnId, columnCou
 export type InventoryColumnId =
   | 'stt'
   | 'cong_sg'
+  | 'cargo_remaining'
   | 'stack_position'
   | 'order_code'
   | 'waybill_code'
@@ -226,7 +228,8 @@ export interface InventoryColumnDef {
 
 export const INVENTORY_COLUMNS: InventoryColumnDef[] = [
   { id: 'stt', label: 'STT', defaultVisible: false },
-  { id: 'cong_sg', label: 'Nội dung hàng', defaultVisible: true },
+  { id: 'cong_sg', label: 'Nội dung bill', defaultVisible: true },
+  { id: 'cargo_remaining', label: 'Nội dung tồn thực tế', defaultVisible: true },
   { id: 'stack_position', label: 'Vị trí', defaultVisible: true },
   { id: 'order_code', label: 'Mã đơn hàng', defaultVisible: false },
   { id: 'customer_name', label: 'Tên khách', defaultVisible: true },
@@ -279,7 +282,7 @@ export const INVENTORY_COLUMNS: InventoryColumnDef[] = [
   { id: 'actions', label: 'Thao tác', defaultVisible: true },
 ];
 
-export const INVENTORY_COLUMN_STORAGE_KEY = 'eco_inventory_visible_columns_v10';
+export const INVENTORY_COLUMN_STORAGE_KEY = 'eco_inventory_visible_columns_v11';
 
 /** Các cột hiện mặc định lần đầu; người dùng có thể bỏ chọn và lưu lại. */
 export const INVENTORY_DEFAULT_COLUMN_IDS: InventoryColumnId[] = [
@@ -288,6 +291,7 @@ export const INVENTORY_DEFAULT_COLUMN_IDS: InventoryColumnId[] = [
   'noi_den',
   'customer_name',
   'cong_sg',
+  'cargo_remaining',
   'dest_hub',
   'package_count',
   'cod_amount',
@@ -496,7 +500,7 @@ const ALL_ORDERS_COLUMN_LABELS: Partial<Record<InventoryColumnId, string>> = {
   ma_kh: 'Mã KH',
   waybill_code: 'Bill',
   barcode: 'Mã vạch',
-  cong_sg: 'Nội dung',
+  cong_sg: 'Nội dung bill',
   trip_label: 'Chuyến / xe',
   delivery_staff: 'NV phát',
   service_type: 'Dịch vụ',
@@ -646,10 +650,15 @@ export function normalizeInventoryVisibleColumnIds(
 
 export function loadVisibleColumnIds(canViewPricing: boolean): InventoryColumnId[] {
   if (typeof window === 'undefined') return getDefaultVisibleColumnIds(canViewPricing);
-  const raw = localStorage.getItem(INVENTORY_COLUMN_STORAGE_KEY);
+  const saved = localStorage.getItem(INVENTORY_COLUMN_STORAGE_KEY);
+  const raw = saved ?? localStorage.getItem('eco_inventory_visible_columns_v10');
   if (!raw) return getDefaultVisibleColumnIds(canViewPricing);
   try {
     const parsed = JSON.parse(raw) as InventoryColumnId[];
+    if (!saved && !parsed.includes('cargo_remaining')) {
+      const billColumn = parsed.indexOf('cong_sg');
+      parsed.splice(billColumn >= 0 ? billColumn + 1 : parsed.length, 0, 'cargo_remaining');
+    }
     return normalizeInventoryVisibleColumnIds(parsed, canViewPricing);
   } catch {
     return getDefaultVisibleColumnIds(canViewPricing);
@@ -693,12 +702,19 @@ export function resolveMaKh(waybill: WaybillInventoryItem): string {
 export function resolveCongSg(waybill: WaybillInventoryItem): string {
   const note = waybill.note || waybill.notes || '';
   return (
-    waybill.noi_dung?.trim()
+    waybill.bill_cargo_description?.trim()
+    || waybill.noi_dung?.trim()
     || parseNote(note, 'content')
     || waybill.mat_hang?.trim()
     || waybill.order?.noi_dung?.trim()
     || '—'
   );
+}
+
+export function resolveRemainingCargo(waybill: WaybillInventoryItem): string {
+  if (waybill.remaining_cargo_description) return waybill.remaining_cargo_description;
+  const remaining = Number(waybill.remaining_packages);
+  return remaining > 0 ? `${remaining} kiện` : '—';
 }
 
 export function resolvePackageCountSl(waybill: WaybillInventoryItem): string {

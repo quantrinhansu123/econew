@@ -4,6 +4,7 @@ import {
   resolveBillingQtyDetail,
   resolveBillingUnit,
   resolveCongSg,
+  resolveRemainingCargo,
   resolveCustomerName,
   resolveDeliveryStaff,
   resolveDeliveryProcessingSummary,
@@ -59,6 +60,7 @@ export const ALL_ORDERS_FILTERABLE_COLUMN_IDS: InventoryColumnId[] = [
   'ma_kh',
   'waybill_code',
   'cong_sg',
+  'cargo_remaining',
   'service_type',
   'noi_den',
   'receiver_address',
@@ -121,6 +123,8 @@ export function getAllOrdersColumnValue(waybill: WaybillInventoryItem, columnId:
       return String(waybill.waybill_code || waybill.code || waybill.id || EMPTY_VALUE);
     case 'cong_sg':
       return resolveCongSg(waybill);
+    case 'cargo_remaining':
+      return resolveRemainingCargo(waybill);
     case 'service_type':
       return resolveServiceType(waybill);
     case 'noi_den':

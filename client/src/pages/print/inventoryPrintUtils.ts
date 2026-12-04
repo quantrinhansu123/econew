@@ -6,6 +6,7 @@ import {
   resolveBillingQtyDetail,
   resolveCompletionDate,
   resolveCongSg,
+  resolveRemainingCargo,
   resolveDeliveryStaff,
   resolveDeliveryProcessingSummary,
   resolveFreight,
@@ -100,6 +101,8 @@ export function inventoryPrintCellValue(
       return waybill.noi_dung || waybill.mat_hang || '';
     case 'cong_sg':
       return resolveCongSg(waybill);
+    case 'cargo_remaining':
+      return resolveRemainingCargo(waybill);
     case 'service_type':
       return resolveServiceType(waybill);
     case 'trip_label':

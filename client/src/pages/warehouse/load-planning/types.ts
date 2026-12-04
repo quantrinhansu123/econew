@@ -94,6 +94,8 @@ export interface TripListResponse {
 export interface AssignTripFormState { trip_id: string; }
 
 export interface LoadPlanningBoardItem {
+  bill_cargo_description?: string | null;
+  loaded_cargo_description?: string | null;
   split_id?: string | number;
   waybill_id: string | number;
   waybill_code?: string | null;

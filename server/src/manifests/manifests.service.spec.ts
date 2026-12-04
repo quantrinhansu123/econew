@@ -269,19 +269,26 @@ describe('ManifestsService', () => {
         waybill_id: '100',
         loading_position: 1,
         dispatch_fields: null,
-        waybill: waybill({ package_count: 138, weight: 2760, the_tich_m3: 13.8, volumetric_weight: 6900 }),
+        waybill: waybill({ package_count: 138, weight: 2760, the_tich_m3: 13.8, volumetric_weight: 6900,
+          noi_dung: 'A · 100 kiện\nB · 38 kiện', cargo_items: [{ code: 'A', package_count: 100 }, { code: 'B', package_count: 38 }],
+        }),
       }],
     }));
-    splitsRepo.find.mockResolvedValue([{ id: 's1', waybill_id: '100', trip_id: '5', package_count: 38 }]);
+    splitsRepo.find.mockResolvedValue([
+      { id: 's1', waybill_id: '100', trip_id: '5', package_count: 30, cargo_items: [{ code: 'B', package_count: 30 }] },
+      { id: 's2', waybill_id: '100', trip_id: '5', package_count: 8, cargo_items: [{ code: 'B', package_count: 8 }] },
+    ]);
 
     const result = await service.findOne('10', manager);
 
     expect(result.manifest_waybills[0].dispatch_fields).toMatchObject({
       so_luong: '38',
+      loaded_cargo_description: 'B · 38 kiện',
       kg: 760,
       m3: 3.8,
       qd: 1900,
     });
+    expect(result.manifest_waybills[0].waybill.noi_dung).toBe('A · 100 kiện\nB · 38 kiện');
   });
 
   it('findOne dùng giờ dự kiến mới trên split khi in lại bảng kê', async () => {

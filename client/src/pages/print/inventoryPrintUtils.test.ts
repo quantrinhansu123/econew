@@ -55,7 +55,7 @@ describe('inventory stock-list print columns', () => {
 
     expect(payload.columns).toEqual([
       { id: 'loaded_at', label: 'Ngày bốc' },
-      { id: 'cong_sg', label: 'Nội dung hàng' },
+      { id: 'cong_sg', label: 'Nội dung bill' },
       { id: 'waybill_code', label: 'Mã bill' },
     ]);
     expect(payload.rows[0]).toEqual({
@@ -65,6 +65,20 @@ describe('inventory stock-list print columns', () => {
     });
     expect(payload.rows[0]).not.toHaveProperty('order_code');
     expect(payload.rows[0]).not.toHaveProperty('priority');
+  });
+
+  it('prints and exports the immutable bill and remaining cargo in separate columns', () => {
+    const waybill: WaybillInventoryItem = {
+      id: 1, bill_cargo_description: 'A · 5 kiện\nB · 3 kiện',
+      remaining_cargo_description: 'A · 3 kiện\nB · 3 kiện', noi_dung: 'A · 3 kiện\nB · 3 kiện', remaining_packages: 6,
+    };
+    const columns = ['cong_sg', 'cargo_remaining'] as const;
+    expect(mapWaybillsToPrintRows([waybill], false, [...columns]).rows[0]).toEqual({
+      cong_sg: waybill.bill_cargo_description,
+      cargo_remaining: waybill.remaining_cargo_description,
+    });
+    expect(buildInventoryExcelRows([waybill], [...columns], false, '', 'split-pending')[4])
+      .toEqual([waybill.bill_cargo_description, waybill.remaining_cargo_description]);
   });
 
   it('keeps bill pickup date and typed line breaks in print and Excel', () => {

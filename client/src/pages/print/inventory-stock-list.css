@@ -154,6 +154,7 @@
 }
 
 .inventory-stock-table--inventory tbody td.col-inv-cong_sg,
+.inventory-stock-table--inventory tbody td.col-inv-cargo_remaining,
 .inventory-stock-table--inventory tbody td.col-inv-bill_info {
   white-space: pre-line;
   overflow-wrap: anywhere;

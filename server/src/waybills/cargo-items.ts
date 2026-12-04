@@ -37,3 +37,13 @@ export function remainingCargo<T extends CargoAllocation>(items: T[], splits: { 
 }
 
 export const cargoDescription = (items: CargoAllocation[]) => items.map(({ code, package_count }) => `${code} · ${package_count} kiện`).join('\n');
+
+export function allocatedCargoDescription(splits: { cargo_items?: CargoAllocation[] | null; package_count: number }[]): string {
+  const counts = new Map<string, number>();
+  for (const split of splits) {
+    for (const item of takeCargo(split.cargo_items ?? [], split.package_count)) {
+      counts.set(item.code, (counts.get(item.code) ?? 0) + item.package_count);
+    }
+  }
+  return cargoDescription(Array.from(counts, ([code, package_count]) => ({ code, package_count })));
+}

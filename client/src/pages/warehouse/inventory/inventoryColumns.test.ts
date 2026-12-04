@@ -25,6 +25,7 @@ const EXPECTED_DEFAULT_COLUMN_IDS: InventoryColumnId[] = [
   'noi_den',
   'customer_name',
   'cong_sg',
+  'cargo_remaining',
   'dest_hub',
   'package_count',
   'cod_amount',
@@ -100,7 +101,7 @@ describe('inventory visible columns', () => {
     expect(normalizeInventoryVisibleColumnIds(['freight'], false)).not.toContain('freight');
   });
 
-  it('resolves the default views in order and labels Cộng SG as Nội dung hàng', () => {
+  it('resolves the default views with separate original and remaining cargo columns', () => {
     const views = resolveVisibleColumnViews(
       getDefaultVisibleColumnIds(true),
       'split-pending',
@@ -111,7 +112,8 @@ describe('inventory visible columns', () => {
       ...EXPECTED_DEFAULT_COLUMN_IDS,
       'actions',
     ]);
-    expect(views.find((column) => column.id === 'cong_sg')?.label).toBe('Nội dung hàng');
+    expect(views.find((column) => column.id === 'cong_sg')?.label).toBe('Nội dung bill');
+    expect(views.find((column) => column.id === 'cargo_remaining')?.label).toBe('Nội dung tồn thực tế');
   });
 
   it('labels the optional bill image column as Hình ảnh', () => {

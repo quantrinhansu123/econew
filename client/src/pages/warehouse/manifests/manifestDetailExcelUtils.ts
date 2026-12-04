@@ -4,13 +4,17 @@ import { formatDispatchShortDate } from './manifestDispatchDefaults';
 
 type ManifestExcelWaybill = ManifestWaybill & Record<string, unknown>;
 
-const headers = ['Vị trí hàng', 'Ngày gửi', 'Mã Tỉnh', 'Tên CTY', 'DV', 'Mặt Hàng', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
+const headers = ['Vị trí hàng', 'Ngày gửi', 'Mã Tỉnh', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
 const cell = (value: unknown) => (value == null || value === '' ? '' : value);
 const first = (waybill: ManifestExcelWaybill, keys: string[]) => keys.map((key) => waybill[key]).find((value) => value != null && value !== '') ?? '';
 
 function normalizeWaybills(manifest: LoadPlanningManifest): ManifestExcelWaybill[] {
   if (manifest.waybills?.length) return manifest.waybills as ManifestExcelWaybill[];
-  return (manifest.manifest_waybills || []).map((link) => link.waybill).filter(Boolean) as ManifestExcelWaybill[];
+  return (manifest.manifest_waybills ?? []).flatMap((link) => link.waybill ? [{
+    ...link.waybill,
+    loading_position: link.loading_position ?? link.waybill.loading_position,
+    dispatch_fields: { ...link.waybill.dispatch_fields, ...link.dispatch_fields },
+  }] : []);
 }
 
 export function buildManifestDetailExcelRows(manifest: LoadPlanningManifest) {
@@ -20,9 +24,10 @@ export function buildManifestDetailExcelRows(manifest: LoadPlanningManifest) {
     cell(first(waybill, ['ma_tinh', 'noi_den', 'dest_province'])),
     cell(first(waybill, ['ten_cty', 'customer_name', 'receiver_company', 'receiver_info'])),
     cell(first(waybill, ['dv', 'service_type']) || 'TC'),
-    cell([first(waybill, ['mat_hang', 'goods_name', 'item_name']), first(waybill, ['mat_hang_note', 'goods_note'])].filter(Boolean).join(' - ') || waybill.waybill_code),
+    cell(first(waybill, ['noi_dung', 'mat_hang', 'goods_name', 'item_name']) || waybill.dispatch_fields?.mat_hang || waybill.waybill_code),
+    cell(waybill.dispatch_fields?.loaded_cargo_description || `${waybill.dispatch_fields?.so_luong ?? waybill.package_count ?? '—'} kiện`),
     cell(first(waybill, ['noi_tra', 'dropoff', 'receiver_address'])),
-    cell(first(waybill, ['so_luong', 'package_count', 'declared_package_count'])),
+    cell(waybill.dispatch_fields?.so_luong ?? first(waybill, ['so_luong', 'package_count', 'declared_package_count'])),
     cell(first(waybill, ['loai', 'package_type'])),
     cell(first(waybill, ['dia_chi', 'address'])),
     cell(first(waybill, ['ghi_chu_hang', 'split_note', 'note', 'notes'])),

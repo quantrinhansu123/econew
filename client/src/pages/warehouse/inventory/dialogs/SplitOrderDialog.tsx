@@ -284,7 +284,8 @@ function DispatchTripTable({
               <th className="border-r border-border px-2 py-2 w-14 text-center">Mã Tỉnh</th>
               <th className="border-r border-border px-2 py-2 min-w-[100px]">Tên CTY</th>
               <th className="border-r border-border px-2 py-2 w-10 text-center">DV</th>
-              <th className="border-r border-border px-2 py-2 min-w-[180px]">Mặt Hàng</th>
+              <th className="border-r border-border px-2 py-2 min-w-[180px]">Nội dung bill</th>
+              <th className="border-r border-border px-2 py-2 min-w-[180px]">Nội dung đi thực tế</th>
               <th className="border-r border-border px-2 py-2 min-w-[140px]">Nơi Trả</th>
               <th className="border-r border-border px-2 py-2 w-14 text-center">Số Lượng</th>
               <th className="border-r border-border px-2 py-2 w-14 text-center">Loại</th>
@@ -294,7 +295,7 @@ function DispatchTripTable({
           <tbody>
             {trip.items.map((item) => (
               <DispatchRow
-                key={String(item.waybill_id)}
+                key={String(item.split_id ?? item.waybill_id)}
                 item={item}
                 destinationCode={hubCode(trip.end_hub, trip.end_hub_id)}
               />
@@ -320,8 +321,9 @@ function DispatchRow({ item, destinationCode }: { item: AllocationBoardItem; des
       </td>
       <td className="border-r border-border px-2 py-2 font-bold">{item.ten_cty || '—'}</td>
       <td className="border-r border-border px-2 py-2 text-center font-bold">{item.dv || 'TC'}</td>
+      <td className="whitespace-pre-line break-words border-r border-border px-2 py-2">{item.bill_cargo_description || item.mat_hang || item.waybill_code || '—'}</td>
       <td className="border-r border-border px-2 py-2">
-        <div className="font-medium leading-snug">{item.mat_hang || item.waybill_code || '—'}</div>
+        <div className="whitespace-pre-line font-medium leading-snug">{item.loaded_cargo_description || `${item.so_luong ?? '—'} ${item.loai || 'kiện'}`}</div>
         {noteInRed && (
           <div className="mt-0.5 text-[11px] font-bold leading-snug text-red-600">{item.mat_hang_note}</div>
         )}

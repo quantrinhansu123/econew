@@ -87,7 +87,8 @@ export default function LoadPlanningTruckBoard({
               <th className="w-[8%] border-r border-border px-2 py-2">Phường/Xã</th>
               <th className="w-[10%] border-r border-border px-2 py-2">Tên CTY</th>
               <th className="w-[3%] border-r border-border px-2 py-2 text-center">DV</th>
-              <th className="w-[14%] border-r border-border px-2 py-2">Mặt Hàng</th>
+              <th className="w-[13%] border-r border-border px-2 py-2">Nội dung bill</th>
+              <th className="w-[13%] border-r border-border px-2 py-2">Nội dung đi thực tế</th>
               <th className="w-[12%] border-r border-border px-2 py-2">Nơi Trả</th>
               <th className="w-[5%] border-r border-border px-2 py-2 text-center">Số Lượng</th>
               <th className="w-[4%] border-r border-border px-2 py-2 text-center">Loại</th>
@@ -155,8 +156,9 @@ function DispatchRow({
       </td>
       <td className="border-r border-border px-2 py-2 text-center font-bold break-words">{item.ten_cty || '—'}</td>
       <td className="border-r border-border px-2 py-2 text-center font-bold">{item.dv || 'TC'}</td>
+      <td className="whitespace-pre-line break-words border-r border-border px-2 py-2">{item.bill_cargo_description || item.mat_hang || item.waybill_code || '—'}</td>
       <td className="border-r border-border px-2 py-2 break-words">
-        <div className="font-medium leading-snug">{item.mat_hang || item.waybill_code || '—'}</div>
+        <div className="whitespace-pre-line font-medium leading-snug">{item.loaded_cargo_description || `${item.so_luong ?? '—'} ${item.loai || 'kiện'}`}</div>
         {noteInRed && !isCarrierRowNote(String(item.mat_hang_note), item) && (
           <div className="mt-0.5 text-[11px] font-bold leading-snug text-red-600">{item.mat_hang_note}</div>
         )}

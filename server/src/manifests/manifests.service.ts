@@ -11,6 +11,7 @@ import { resolveTripArrivalSchedule } from '../trips/trip-arrival-schedule';
 import { UserEntity } from '../users/user.entity';
 import { WaybillSplitEntity } from '../waybills/waybill-split.entity';
 import { WaybillEntity } from '../waybills/waybill.entity';
+import { allocatedCargoDescription } from '../waybills/cargo-items';
 import { AddWaybillsToManifestDto } from './dto/add-waybills-to-manifest.dto';
 import { WaybillSplitLoadStatus } from '../waybills/dto/waybill-split-load-status.enum';
 import { AssignManifestTripDto } from './dto/assign-manifest-trip.dto';
@@ -569,11 +570,15 @@ export class ManifestsService {
     if (!tripId || !waybillIds.length) return;
 
     const tripSplits = await this.waybillSplitsRepository.find({
-      select: { id: true, waybill_id: true, trip_id: true, package_count: true, expected_arrival_at: true },
+      select: { id: true, waybill_id: true, trip_id: true, package_count: true, expected_arrival_at: true, cargo_items: true },
       where: { trip_id: String(tripId), waybill_id: In(waybillIds) } as any,
     });
+    const splitsByWaybill = new Map<string, WaybillSplitEntity[]>();
     const packageCounts = tripSplits.reduce((map, split) => {
       const waybillId = String(split.waybill_id);
+      const splits = splitsByWaybill.get(waybillId) ?? [];
+      splits.push(split);
+      splitsByWaybill.set(waybillId, splits);
       map.set(waybillId, (map.get(waybillId) ?? 0) + Number(split.package_count ?? 0));
       return map;
     }, new Map<string, number>());
@@ -600,6 +605,7 @@ export class ManifestsService {
       };
       link.dispatch_fields = {
         ...(link.dispatch_fields ?? {}),
+        ...(waybill?.cargo_items?.length ? { loaded_cargo_description: allocatedCargoDescription(splitsByWaybill.get(String(link.waybill_id)) ?? []) } : {}),
         ...(packageCount == null ? {} : {
           so_luong: String(packageCount),
           kg: prorate(waybill?.weight),

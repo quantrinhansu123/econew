@@ -51,6 +51,7 @@ import {
   getAllOrdersActiveStickyColumnIds,
   getAllOrdersStickyLeft,
   resolveCongSg,
+  resolveRemainingCargo,
   resolvePackageCountSl,
   resolveFreight,
   resolveCustomerName,
@@ -1552,6 +1553,8 @@ function InventoryRow({
         return <td style={isAllOrders ? { left: 0 } : undefined} className={clsx(cellClass, 'text-center font-bold text-muted-foreground', isAllOrders && 'sticky z-[5]', isAllOrders && (getStorageAgeRowClass(waybill).includes('red') ? 'bg-red-50 group-hover:bg-red-100' : getStorageAgeRowClass(waybill).includes('amber') ? 'bg-amber-50 group-hover:bg-amber-100' : 'bg-white group-hover:bg-sky-50'))}>{rowIndex ?? '—'}</td>;
       case 'cong_sg':
         return <td {...stickyAllOrdersCellProps} className={clsx(stickyAllOrdersCellProps.className.replace('truncate', ''), 'max-w-[320px] whitespace-pre-line break-words align-top')} title={resolveCongSg(waybill)}>{resolveCongSg(waybill)}</td>;
+      case 'cargo_remaining':
+        return <td className="min-w-40 max-w-[320px] whitespace-pre-line break-words border-r border-border px-4 py-3 align-top text-[13px]">{resolveRemainingCargo(waybill)}</td>;
       case 'stack_position':
         return (
           <td className={`${cellClass} min-w-[72px] text-muted-foreground`}>
@@ -2364,6 +2367,10 @@ function InventoryCard({ waybill, hubs, isAllOrders, canUpdate, canEdit, openAct
 
       <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border pt-3 text-[12px]">
         <MobileInfo label="Người gửi" value={waybill.sender_info || '—'} />
+        {!isAllOrders && <>
+          <MobileInfo label="Nội dung bill" value={<span className="whitespace-pre-line">{resolveCongSg(waybill)}</span>} />
+          <MobileInfo label="Nội dung tồn thực tế" value={<span className="whitespace-pre-line">{resolveRemainingCargo(waybill)}</span>} />
+        </>}
         <MobileInfo label="Người nhận" value={waybill.receiver_info || '—'} />
         <MobileInfo label="Quận/Huyện" value={resolveReceiverDistrict(waybill) || '—'} />
         <MobileInfo label="Phường/Xã" value={resolveReceiverWard(waybill) || '—'} />

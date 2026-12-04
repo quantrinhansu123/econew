@@ -8,6 +8,7 @@ import { getAssignedHubIds } from '../common/user-hub-scope';
 import { HubEntity } from '../hubs/hub.entity';
 import { ManifestStatus } from '../manifests/dto/manifest.enums';
 import { ManifestWaybillEntity } from '../manifests/manifest-waybill.entity';
+import { allocatedCargoDescription, cargoDescription } from '../waybills/cargo-items';
 import { ManifestEntity } from '../manifests/manifest.entity';
 import { TruckStatus } from '../trucks/dto/truck.enums';
 import { TruckEntity } from '../trucks/truck.entity';
@@ -897,11 +898,11 @@ export class TripsService {
       const items = rows
         .filter((row) => row.waybill)
         .flatMap((row, idx) => {
-          const tripSplits = (splitsByWaybill.get(String(row.waybill_id)) ?? [])
-            .filter((split) =>
-              split.trip_id === String(trip.id)
-              || (!split.trip_id && split.truck_id && trip.truck_id && split.truck_id === String(trip.truck_id)),
-            );
+          const billSplits = splitsByWaybill.get(String(row.waybill_id)) ?? [];
+          const linkedSplits = billSplits.filter((split) => split.trip_id === String(trip.id));
+          const tripSplits = linkedSplits.length ? linkedSplits : billSplits.filter((split) =>
+            !split.trip_id && split.truck_id && trip.truck_id && split.truck_id === String(trip.truck_id),
+          );
           if (tripSplits.length) {
             return tripSplits.map((split, splitIdx) => this.mapAllocationDispatchRow(
               row,
@@ -1625,13 +1626,13 @@ export class TripsService {
       : String(wbExtra.dich_vu ?? wbExtra.loai_bp ?? 'TC').slice(0, 4).toUpperCase() || 'TC';
     const note = split?.note?.trim() ?? wb.note?.trim() ?? '';
     const parenthetical = note.match(/\([^)]+\)/)?.[0] ?? null;
-    const goodsBody = String(wbExtra.noi_dung ?? '').trim() || wb.waybill_code;
-    const matHang = goodsBody;
+    const goodsBody = wb.cargo_items?.length ? cargoDescription(wb.cargo_items) : String(wbExtra.noi_dung ?? '').trim() || wb.waybill_code;
+    const loadedGoods = split ? allocatedCargoDescription([split]) : '';
     const matHangNote = parenthetical
       ?? (note && /xe|kiện|lô/i.test(note) ? note : null);
     const deliveryType = String(wbExtra.loai_giao_hang ?? '').trim() || 'Giao tận nơi';
     const noiTra = `Kho ${hubCode} ${deliveryType}`;
-    const quantity = Number(split?.package_count ?? wb.package_count ?? 1);
+    const quantity = Number(split?.package_count ?? row.dispatch_fields?.so_luong ?? wb.package_count ?? 1);
     const unitRaw = String(wbExtra.don_gia_don_vi ?? '').toLowerCase();
     const loai = unitRaw.includes('pallet') ? 'pallet' : 'kiện';
     const address = wb.receiver_address?.trim() || this.parseContactAddress(wb.receiver_info);
@@ -1648,7 +1649,9 @@ export class TripsService {
       ma_tinh: hubCode,
       ten_cty: companyName,
       dv,
-      mat_hang: matHang,
+      mat_hang: loadedGoods || (wb.cargo_items?.length ? '' : goodsBody),
+      bill_cargo_description: goodsBody,
+      loaded_cargo_description: loadedGoods || null,
       mat_hang_note: matHangNote,
       noi_tra: noiTra,
       so_luong: quantity,

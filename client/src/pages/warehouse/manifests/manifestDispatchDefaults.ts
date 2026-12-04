@@ -230,12 +230,21 @@ export function getDispatchCellValue(
   rowKey: string,
   key: DispatchFieldKey,
 ): string {
+  if (key === 'mat_hang') {
+    const actual = resolveManifestLoadedCargo(link);
+    if (actual !== undefined) return actual;
+  }
   if (key === 'ngay_boc' || key === 'dv' || key === 'noi_tra' || key === 'trang_thai_giao' || key === 'ngay_hoan_thanh') {
     return resolveDispatchDefault(link, key);
   }
   const saved = rows[rowKey]?.[key];
   const value = saved == null || saved === '' ? resolveDispatchDefault(link, key) : String(saved);
   return key === 'ghi_chu_bill' ? resolveWaybillDisplayNote(value) : value;
+}
+
+export function resolveManifestLoadedCargo(link: DispatchLink): string | undefined {
+  const loaded = link.dispatch_fields?.loaded_cargo_description ?? link.waybill?.dispatch_fields?.loaded_cargo_description;
+  return loaded !== undefined ? blank(loaded) || '—' : undefined;
 }
 
 export function computeDispatchTotals(

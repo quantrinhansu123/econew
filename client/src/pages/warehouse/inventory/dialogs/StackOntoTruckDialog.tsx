@@ -26,6 +26,7 @@ import {
   type StackOntoTruckSharedFields,
 } from '../stackOntoTruckUtils';
 import { formatDonGia, parseMoneyAmount } from '../../orders/orderFormUtils';
+import { resolveCongSg } from '../inventoryColumns';
 import '../../../print/inventory-stock-list.css';
 
 const USER_PROFILE_KEY = 'eco_user_profile';
@@ -445,7 +446,8 @@ export default function StackOntoTruckDialog({
                     <tr className="bg-slate-100 text-[11px] font-bold uppercase tracking-wide text-slate-700">
                       <th className="border-b border-r border-border px-3 py-3 text-left">Mã bill</th>
                       <th className="border-b border-r border-border px-3 py-3 text-left">Người nhận / nơi trả</th>
-                      <th className="min-w-52 border-b border-r border-border px-3 py-3 text-left">Nội dung hàng</th>
+                      <th className="min-w-40 border-b border-r border-border px-3 py-3 text-left">Nội dung bill</th>
+                      <th className="min-w-52 border-b border-r border-border px-3 py-3 text-left">Hàng xếp chuyến này</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Số kiện</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Vị trí</th>
                       <th className="border-b border-r border-border px-3 py-3 text-center">Ngày tới</th>
@@ -463,6 +465,7 @@ export default function StackOntoTruckDialog({
                             <p className="font-bold text-slate-900">{waybill?.receiver_info || waybill?.receiver_phone || '—'}</p>
                             <p className="mt-1 text-[12px] font-medium text-muted-foreground">{waybill?.receiver_address || waybill?.dest_hub?.name || '—'}</p>
                           </td>
+                          <td className="whitespace-pre-line break-words border-r border-border px-3 py-3 text-xs">{waybill ? resolveCongSg(waybill) : '—'}</td>
                           <td className="border-r border-border px-3 py-3">
                             {row.cargo?.length ? row.cargo.map((item) => <div key={item.code} className="flex items-center gap-2 py-1">
                               <label className="flex flex-1 items-center gap-2 break-all text-xs font-bold">
@@ -473,7 +476,7 @@ export default function StackOntoTruckDialog({
                                 aria-label={`Số kiện ${item.code} trên ${row.waybill_code}`} className="w-16 rounded-md border border-border px-2 py-1 text-right"
                                 onChange={(event) => updateCargo(row, item.code, { count: event.target.value })} />
                               <span className="shrink-0 text-xs text-muted-foreground">/ {item.available}</span>
-                            </div>) : <p className="whitespace-pre-line break-words text-xs">{waybill?.noi_dung || waybill?.mat_hang || '—'}</p>}
+                            </div>) : <p className="text-xs">{row.package_count || 0} kiện</p>}
                           </td>
                           <td className="border-r border-border px-3 py-3">
                             <input type="number" min={1} max={row.max_package_count} value={row.package_count} readOnly={Boolean(row.cargo?.length)}

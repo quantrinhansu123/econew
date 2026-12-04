@@ -377,6 +377,24 @@ describe('TripsService', () => {
   });
 
   describe('getAllocationBoard', () => {
+    it('returns only the selected cargo for the trip while preserving the bill description', async () => {
+      const qb = new MockQb();
+      qb.getMany.mockResolvedValue([{ id: 't1', manifest_id: 'm1', truck_id: 'truck-1', status: TripStatus.PLANNED }]);
+      trips.createQueryBuilder.mockReturnValue(qb);
+      manifestWaybills.find.mockResolvedValue([{ waybill_id: '1', waybill: {
+        id: '1', waybill_code: 'BILL-1', package_count: 8,
+        cargo_items: [{ code: 'A', package_count: 5 }, { code: 'B', package_count: 3 }],
+      } }]);
+      waybillSplits.find.mockResolvedValue([
+        { id: 's1', waybill_id: '1', trip_id: 't1', package_count: 2, cargo_items: [{ code: 'A', package_count: 2 }] },
+        { id: 's2', waybill_id: '1', truck_id: 'truck-1', trip_id: null, package_count: 3, cargo_items: [{ code: 'B', package_count: 3 }] },
+      ]);
+
+      const result = await service.getAllocationBoard({}, dispatcher);
+      expect(result.trips[0].items).toEqual([expect.objectContaining({
+        split_id: 's1', bill_cargo_description: 'A · 5 kiện\nB · 3 kiện', loaded_cargo_description: 'A · 2 kiện', so_luong: 2,
+      })]);
+    });
     it('does not force the user hub as destination when end_hub_id is omitted and returns manifest_id', async () => {
       const qb = new MockQb();
       qb.getMany.mockResolvedValue([{

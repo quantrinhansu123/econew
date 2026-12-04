@@ -41,6 +41,8 @@ export interface InventoryTripHistoryItem {
 export interface WaybillInventoryItem {
   cargo_items?: CargoItem[] | null;
   remaining_cargo_items?: CargoItem[];
+  bill_cargo_description?: string | null;
+  remaining_cargo_description?: string | null;
   id: string | number;
   order_id?: string | number | null;
   order_code?: string | null;
@@ -225,7 +227,10 @@ export interface RouteFormState {
 }
 
 export interface AllocationBoardItem {
+  bill_cargo_description?: string | null;
+  loaded_cargo_description?: string | null;
   waybill_id: string | number;
+  split_id?: string | number | null;
   waybill_code?: string | null;
   origin_hub_id?: string | number | null;
   dest_hub_id?: string | number | null;

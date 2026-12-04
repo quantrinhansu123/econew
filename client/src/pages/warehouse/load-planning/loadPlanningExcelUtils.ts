@@ -5,7 +5,7 @@ import { resolveVietnamDistrict, resolveVietnamWard } from '../../../lib/vietnam
 import { resolveWaybillDisplayNote } from '../../../lib/waybillSpecialGoods';
 
 const cell = (value?: string | number | null) => (value == null || value === '' ? '' : value);
-const headers = ['Vị trí hàng', 'Ngày bốc', 'Mã Tỉnh', 'Quận/Huyện', 'Phường/Xã', 'Tên CTY', 'DV', 'Mặt Hàng', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
+const headers = ['Vị trí hàng', 'Ngày bốc', 'Mã Tỉnh', 'Quận/Huyện', 'Phường/Xã', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
 const extra = (item: unknown, key: string) => (item as Record<string, string | number | null | undefined>)[key];
 
 export function buildLoadPlanningExcelRows(
@@ -14,7 +14,6 @@ export function buildLoadPlanningExcelRows(
 ): Array<Array<string | number>> {
   return board.trucks.flatMap((truck) => {
     return truck.items.map((item) => {
-      const goods = [item.mat_hang, item.mat_hang_note].filter(Boolean).join(' - ');
       return [
         cell(item.vi_tri_hang ?? item.loading_position),
         cell(item.ngay_boc),
@@ -23,7 +22,8 @@ export function buildLoadPlanningExcelRows(
         cell(resolveVietnamWard(item.phuong_xa, item.dia_chi)),
         cell(item.ten_cty),
         cell(item.dv || 'TC'),
-        goods || cell(item.waybill_code),
+        cell(item.bill_cargo_description || item.mat_hang || item.waybill_code),
+        cell(item.loaded_cargo_description || `${item.so_luong ?? '—'} ${item.loai || 'kiện'}`),
         cell(item.noi_tra),
         Number(item.so_luong ?? 0) || '',
         cell(item.loai || 'kiện'),

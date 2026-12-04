@@ -58,7 +58,7 @@ import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type DeliveryRunTaskRef } from '../delivery-runs/hcm-ready-tasks';
-import { cargoDescription, remainingCargo, takeCargo, type CargoAllocation, type CargoItem } from './cargo-items';
+import { allocatedCargoDescription, cargoDescription, remainingCargo, takeCargo, type CargoAllocation, type CargoItem } from './cargo-items';
 
 const sameCargo = (left: CargoItem[], right: CargoItem[]) => left.length === right.length && left.every((item, index) => {
   const other = right[index];
@@ -3413,6 +3413,7 @@ export class WaybillsService {
     const note = userFacingWaybillNote(split.note) || userFacingWaybillNote(waybill.note);
     const parenthetical = note.match(/\([^)]+\)/)?.[0] ?? null;
     const goodsBody = this.resolveGoodsContent(waybill) || waybill.waybill_code;
+    const loadedGoods = allocatedCargoDescription([split]);
     const matHangNote = parenthetical ?? (note && /xe|kiện|lô/i.test(note) ? note : null);
     const deliveryType = String(wbExtra.loai_giao_hang ?? '').trim() || 'Giao tận nơi';
     const noiTra = `Kho ${hubCode} ${deliveryType}`;
@@ -3446,7 +3447,9 @@ export class WaybillsService {
       ma_tinh: hubCode,
       ten_cty: companyName,
       dv,
-      mat_hang: goodsBody,
+      mat_hang: loadedGoods || (waybill.cargo_items?.length ? '' : goodsBody),
+      bill_cargo_description: goodsBody,
+      loaded_cargo_description: loadedGoods || null,
       mat_hang_note: matHangNote,
       noi_tra: noiTra,
       so_luong: quantity,
@@ -4827,7 +4830,8 @@ export class WaybillsService {
       : 'Chưa phân xe';
     const dispatch = split ? split.delivery_dispatch ?? null : waybill.delivery_dispatch ?? null;
     const allocatedCargo = cargoRemaining?.length ? cargoRemaining : split?.cargo_items;
-    const goods = allocatedCargo?.length ? cargoDescription(allocatedCargo) : this.resolveGoodsContent(waybill);
+    const billGoods = this.resolveGoodsContent(waybill);
+    const goods = allocatedCargo?.length ? cargoDescription(allocatedCargo) : billGoods;
     const cargoMetric = (field: 'weight' | 'volume_m3') => {
       if (!allocatedCargo?.length || !waybill.cargo_items?.every((item) => item[field] != null)) return undefined;
       const metrics = new Map(waybill.cargo_items?.map((item) => [item.code, (item[field] ?? 0) / item.package_count]));
@@ -4851,6 +4855,9 @@ export class WaybillsService {
       the_tich_m3: cargoMetric('volume_m3') ?? allocatedMetric(waybill.the_tich_m3, 4),
       mat_hang: goods || null,
       noi_dung: goods || null,
+      bill_cargo_description: billGoods || null,
+      loaded_cargo_description: split ? allocatedCargoDescription([split]) || null : undefined,
+      remaining_cargo_description: cargoRemaining ? cargoDescription(cargoRemaining) || null : undefined,
       remaining_cargo_items: cargoRemaining,
       split_id: split?.id ?? null,
       trip_id: split?.trip_id ?? null,
