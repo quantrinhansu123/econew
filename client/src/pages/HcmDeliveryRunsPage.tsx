@@ -242,7 +242,7 @@ export default function HcmDeliveryRunsPage() {
   }
 
   function deleteRun(item: Run) {
-    setConfirm({ title: `Xóa chuyến HCM #${item.id}`, message: 'Toàn bộ đơn trên chuyến sẽ được trả về danh sách chờ xếp xe.',
+    setConfirm({ title: `Xóa chuyến HCM #${item.id}`, message: 'Toàn bộ đơn sẽ được nhả khỏi chuyến. Các đơn đã báo phát giữ nguyên kết quả giao hàng.',
       confirmLabel: 'Xóa chuyến', danger: true, onConfirm: () => mutate(async () => {
         await apiRequest(`/delivery-runs/${item.id}`, { method: 'DELETE' });
         if (runId === item.id) selectRun('');

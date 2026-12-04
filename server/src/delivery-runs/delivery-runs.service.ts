@@ -283,18 +283,46 @@ export class DeliveryRunsService {
       for (const expense of expenses) await this.assertExpenseEditable(manager, expense);
       const tasks = await this.assignedTasks(manager, id);
       await this.lockTasks(manager, tasks);
-      await this.assertOrdersNotReported(manager, id);
-      if (run.departed_at) await this.waybills.releaseDeliveryRunTasks(manager, tasks, user);
+      if (run.departed_at && tasks.length) {
+        const reported = await this.releaseReportedTasks(manager, id, user);
+        const pending = tasks.filter((task) => !reported.has(task.task_key));
+        if (pending.length) await this.waybills.releaseDeliveryRunTasks(manager, pending, user);
+      }
       await manager.query('UPDATE delivery_run_tasks SET released_at = now() WHERE run_id = $1 AND released_at IS NULL', [id]);
       await manager.query('UPDATE delivery_runs SET deleted_at = now(), deleted_by = $2 WHERE id = $1', [id, user.id]);
       return { id };
     });
   }
 
-  private async assertOrdersNotReported(manager: EntityManager, id: string, keys: string[] | null = null) {
+  private async releaseReportedTasks(manager: EntityManager, id: string, user: UserEntity) {
+    // A run may contain hundreds of reported rows. Release and audit their links in one query.
+    const released = await manager.query<{ task_key: string }[]>(`
+      WITH reported AS (
+        SELECT a.id, CASE WHEN a.split_id IS NOT NULL THEN s.load_status ELSE w.current_state::text END AS status
+        FROM delivery_run_tasks a
+        JOIN waybills w ON w.id = a.waybill_id
+        LEFT JOIN waybill_splits s ON s.id = a.split_id AND s.waybill_id = a.waybill_id
+        WHERE a.run_id = $1 AND a.released_at IS NULL
+      ), released AS (
+        UPDATE delivery_run_tasks a SET released_at = now()
+        FROM reported
+        WHERE a.id = reported.id AND reported.status IN ('DELIVERED', 'RETURNED')
+        RETURNING a.task_key, a.waybill_id, a.split_id, reported.status
+      ), logged AS (
+        INSERT INTO waybill_change_logs (waybill_id, action, changed_by_id, changed_by_name, changes)
+        SELECT waybill_id, 'HCM_RUN_TASK_RELEASED', $2::bigint, $3::varchar, jsonb_build_object(
+          'split_id', jsonb_build_object('old_value', split_id::text, 'new_value', split_id::text),
+          'delivery_status', jsonb_build_object('old_value', status, 'new_value', status)
+        ) FROM released
+      )
+      SELECT task_key FROM released`, [id, user.id, user.full_name?.trim() || user.username?.trim() || `User #${user.id}`]);
+    return new Set(released.map(({ task_key }) => task_key));
+  }
+
+  private async assertOrdersNotReported(manager: EntityManager, id: string, keys: string[]) {
     const [reported] = await manager.query(`SELECT 1 FROM delivery_run_tasks a
       JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
-      WHERE a.run_id = $1 AND a.released_at IS NULL AND ($2::text[] IS NULL OR a.task_key = ANY($2))
+      WHERE a.run_id = $1 AND a.released_at IS NULL AND a.task_key = ANY($2::text[])
         AND COALESCE(s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
     if (reported) throw new ConflictException('Có đơn đã báo phát, không thể nhả khỏi chuyến');
   }
