@@ -121,6 +121,10 @@ export class DeliveryRunsService {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
+      if (dto.planned_departure_at != null) {
+        this.assertDispatchAccess(user);
+        await manager.query('UPDATE delivery_runs SET planned_departure_at = $2 WHERE id = $1', [id, dto.planned_departure_at]);
+      }
       if (dto.freight != null) {
         if (!this.canSeeCosts(user)) throw new ForbiddenException('Cần quyền xem chi phí chuyến');
         if (dto.freight > 0 && run.assignment_type !== 'PARTNER') throw new BadRequestException('Cước chuyến chỉ áp dụng cho xe đối tác');

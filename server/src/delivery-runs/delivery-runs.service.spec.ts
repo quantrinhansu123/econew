@@ -1,7 +1,10 @@
+import 'reflect-metadata';
 import type { DataSource } from 'typeorm';
+import { validateSync } from 'class-validator';
 import { Roles } from '../common/roles';
 import type { UserEntity } from '../users/user.entity';
 import type { WaybillsService } from '../waybills/waybills.service';
+import { UpdateDeliveryRunDto } from './delivery-runs.dto';
 import { DeliveryRunsService } from './delivery-runs.service';
 
 const director = { id: '7', role_mask: Roles.DIRECTOR, full_name: 'Quản lý ECO' } as UserEntity;
@@ -34,6 +37,40 @@ function setup({ departed = true, expense, requestStatus }: {
   const service = new DeliveryRunsService(source as unknown as DataSource, { releaseDeliveryRunTasks } as unknown as WaybillsService);
   return { service, manager, releaseDeliveryRunTasks };
 }
+
+describe('editing the scheduled departure of an HCM run', () => {
+  const departure = '2026-12-05T08:45:00+07:00';
+
+  it.each([true, false])('saves the new date and time with handed-over status %s', async (departed) => {
+    const { service, manager } = setup({ departed });
+    const dispatcher = { id: '8', role_mask: Roles.DISPATCHER, hub_id: '2' } as UserEntity;
+
+    await expect(service.update('16', { planned_departure_at: departure }, dispatcher)).resolves.toEqual({ id: '16' });
+
+    expect(manager.query.mock.calls.filter(([sql]) => sql.startsWith('UPDATE'))).toEqual([
+      ['UPDATE delivery_runs SET planned_departure_at = $2 WHERE id = $1', ['16', departure]],
+    ]);
+  });
+
+  it('requires dispatch access to change the schedule', async () => {
+    const { service, manager } = setup();
+    const accountant = { id: '3', role_mask: Roles.ACCOUNTANT, hub_id: '2' } as UserEntity;
+
+    await expect(service.update('16', { planned_departure_at: departure }, accountant)).rejects.toThrow('Cần quyền Điều phối hoặc Quản lý');
+    expect(manager.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE delivery_runs'), expect.anything());
+  });
+
+  it('requires a valid date, time and offset when a planned departure is supplied', () => {
+    const dto = new UpdateDeliveryRunDto();
+    expect(validateSync(dto)).toEqual([]);
+    dto.planned_departure_at = departure;
+    expect(validateSync(dto)).toEqual([]);
+    for (const invalid of ['2026-12-05', '2026-12-05T08:45', '2026-02-30T08:45:00+07:00']) {
+      dto.planned_departure_at = invalid;
+      expect(validateSync(dto)[0]?.property).toBe('planned_departure_at');
+    }
+  });
+});
 
 describe('deleting an HCM delivery run', () => {
   it('releases reported links and sends only pending rows through the return-to-hub workflow', async () => {

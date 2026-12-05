@@ -9,6 +9,7 @@ import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmoun
 import DeliveryDispatchManifestDialog from './delivery/last-mile/dialogs/DeliveryDispatchManifestDialog';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 import HcmRunCreateForm, { type RunOptions } from './delivery/hcm-runs/HcmRunCreateForm';
+import { fromHcmDepartureInput, toHcmDepartureInput } from './delivery/hcm-runs/hcmRunDeparture';
 import { RowActionsMenu, RowActionsMenuItem } from '../components/ui/RowActionsMenu';
 
 interface Run {
@@ -527,7 +528,7 @@ function TaskDeliveryStatus({ task }: { task: RunTask }) {
 
 function EditRunForm({ run, drivers, canEditDriver, canEditFreight, busy, onCancel, onSave }: {
   run: RunDetails; drivers: Option[]; canEditDriver: boolean; canEditFreight: boolean; busy: boolean; onCancel: () => void;
-  onSave: (body: { driver_name?: string; driver_id?: string | null; freight?: number }) => void;
+  onSave: (body: { driver_name?: string; driver_id?: string | null; freight?: number; planned_departure_at?: string }) => void;
 }) {
   const freightExpense = run.expenses.find((expense) => expense.kind === 'FREIGHT');
   const freightLocked = Boolean(freightExpense && !canEditExpense(freightExpense));
@@ -535,13 +536,24 @@ function EditRunForm({ run, drivers, canEditDriver, canEditFreight, busy, onCanc
   const [name, setName] = useState(run.driver_name);
   const [driverId, setDriverId] = useState(run.driver_id || '');
   const [freight, setFreight] = useState(initialFreight);
+  const initialDeparture = toHcmDepartureInput(new Date(run.planned_departure_at));
+  const [departure, setDeparture] = useState(initialDeparture);
+  const departureChanged = canEditDriver && departure !== initialDeparture;
   const driverChanged = canEditDriver && (name.trim() !== run.driver_name || driverId !== (run.driver_id || ''));
   const freightChanged = canEditFreight && !freightLocked && freight !== initialFreight
     && parseAmountInput(freight) !== Number(freightExpense?.amount ?? 0);
   return <form className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-muted/20 p-3" onSubmit={(event) => {
     event.preventDefault();
-    onSave({ ...(driverChanged ? { driver_name: name.trim(), driver_id: driverId || null } : {}), ...(freightChanged ? { freight: parseAmountInput(freight) } : {}) });
+    onSave({
+      ...(driverChanged ? { driver_name: name.trim(), driver_id: driverId || null } : {}),
+      ...(freightChanged ? { freight: parseAmountInput(freight) } : {}),
+      ...(departureChanged ? { planned_departure_at: fromHcmDepartureInput(departure) } : {}),
+    });
   }}>
+    {canEditDriver && <label className="min-w-0 max-w-full text-xs font-bold">Ngày giờ đi dự kiến
+      <input className={inputClass} type="datetime-local" value={departure} required disabled={busy}
+        onChange={(event) => setDeparture(event.target.value)} />
+    </label>}
     {canEditDriver && run.assignment_type === 'INTERNAL' && <label className="text-xs font-bold">Tài xế nội bộ
       <select className={inputClass} value={driverId} onChange={(event) => {
         setDriverId(event.target.value);
@@ -559,7 +571,8 @@ function EditRunForm({ run, drivers, canEditDriver, canEditFreight, busy, onCanc
         onChange={(event) => setFreight(formatAmountInput(event.target.value))} />
       {freightLocked && <span className="block text-muted-foreground">Đã có đề nghị chi hoặc đã ghi sổ</span>}
     </label>}
-    <button className={primaryClass} disabled={busy || !name.trim() || (!driverChanged && !freightChanged)}>Lưu chuyến</button>
+    <button type="submit" className={primaryClass}
+      disabled={busy || (canEditDriver && (!name.trim() || !departure)) || (!driverChanged && !freightChanged && !departureChanged)}>Lưu chuyến</button>
     <button type="button" className={buttonClass} onClick={onCancel} disabled={busy}>Hủy</button>
   </form>;
 }

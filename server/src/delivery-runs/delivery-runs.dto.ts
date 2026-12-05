@@ -25,6 +25,10 @@ export class DeliveryRunTasksDto {
 }
 
 export class UpdateDeliveryRunDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/)
+  planned_departure_at?: string;
   @IsOptional() @IsString() @MaxLength(255) driver_name?: string;
   @IsOptional() @Matches(/^\d+$/) driver_id?: string | null;
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999_999_999_999) freight?: number;
