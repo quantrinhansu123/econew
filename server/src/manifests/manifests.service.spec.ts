@@ -376,6 +376,42 @@ describe('ManifestsService', () => {
     expect(waybillsRepo.save).toHaveBeenCalledWith([expect.objectContaining({ manifest_id: '10', status: WaybillState.MANIFEST_CLOSED, current_state: WaybillState.MANIFEST_CLOSED })]);
   });
 
+  it('lưu mã hàng được chọn và giữ nguyên tồn của các mã khác khi thêm vào chuyến', async () => {
+    manifestsRepo.findOne.mockResolvedValue(draftManifest({ status: ManifestStatus.CLOSED, trip_id: '5' }));
+    tripsRepo.findOne.mockResolvedValue({ id: '5', status: TripStatus.PLANNED });
+    waybillsRepo.find.mockResolvedValue([waybill({ package_count: 8, cargo_items: [
+      { code: 'A', package_count: 5 }, { code: 'B', package_count: 3 },
+    ] })]);
+    splitsRepo.find.mockResolvedValue([{ package_count: 2, cargo_items: [{ code: 'B', package_count: 2 }] }]);
+
+    await service.addWaybills('10', { items: [{
+      waybill_id: '100', package_count: 1, cargo_items: [{ code: 'B', package_count: 1 }],
+    }] }, dispatcher);
+
+    expect(splitsRepo.save).toHaveBeenCalledWith([expect.objectContaining({
+      waybill_id: '100', trip_id: '5', package_count: 1, cargo_items: [{ code: 'B', package_count: 1 }],
+    })]);
+    expect(waybillsRepo.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { cargoItems: [{ code: 'B', package_count: 2 }] },
+    { cargoItems: [{ code: 'A', package_count: 1 }, { code: 'A', package_count: 1 }] },
+    { cargoItems: [{ code: 'A', package_count: 1 }] },
+  ])('chặn phân bổ mã hàng sai trước khi lưu: $cargoItems', async ({ cargoItems }) => {
+    manifestsRepo.findOne.mockResolvedValue(draftManifest({ status: ManifestStatus.CLOSED }));
+    waybillsRepo.find.mockResolvedValue([waybill({ package_count: 8, cargo_items: [
+      { code: 'A', package_count: 5 }, { code: 'B', package_count: 3 },
+    ] })]);
+    splitsRepo.find.mockResolvedValue([{ package_count: 2, cargo_items: [{ code: 'B', package_count: 2 }] }]);
+
+    await expect(service.addWaybills('10', { items: [{
+      waybill_id: '100', package_count: 2, cargo_items: cargoItems,
+    }] }, dispatcher)).rejects.toBeInstanceOf(ConflictException);
+    expect(linksRepo.save).not.toHaveBeenCalled();
+    expect(splitsRepo.save).not.toHaveBeenCalled();
+  });
+
   it('addWaybills sau khi chuyến IN_TRANSIT gắn đúng chuyến và xe', async () => {
     manifestsRepo.findOne.mockResolvedValue(draftManifest({ status: ManifestStatus.ASSIGNED_TO_TRIP, trip_id: '5' }));
     tripsRepo.findOne.mockResolvedValue({ id: '5', truck_id: '7', status: TripStatus.IN_TRANSIT });

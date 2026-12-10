@@ -1,5 +1,13 @@
 import { formatExpectedArrivalLabel } from '../inventory/stackOntoTruckUtils';
 import type { WaybillInventoryItem } from '../inventory/types';
+import type { CargoItem } from '../orders/orderFormTypes';
+
+interface ManifestCargoRow {
+  code: string;
+  available: number;
+  count: string;
+  selected: boolean;
+}
 
 export interface ManifestAddFormRow {
   waybill_id: string;
@@ -10,6 +18,7 @@ export interface ManifestAddFormRow {
   max_package_count: number;
   loading_position: string;
   expected_arrival_label: string;
+  cargo?: ManifestCargoRow[];
 }
 
 export function buildManifestAddFormRows(waybills: WaybillInventoryItem[]): ManifestAddFormRow[] {
@@ -28,14 +37,33 @@ export function buildManifestAddFormRows(waybills: WaybillInventoryItem[]): Mani
       max_package_count: maxPackages,
       loading_position: waybill.loading_position ? String(waybill.loading_position) : '',
       expected_arrival_label: formatExpectedArrivalLabel(orderDate),
+      cargo: waybill.remaining_cargo_items?.length
+        ? waybill.remaining_cargo_items.map((item) => ({
+          code: item.code,
+          available: item.package_count,
+          count: String(item.package_count),
+          selected: false,
+        }))
+        : undefined,
     };
   });
+}
+
+export function setManifestRowSelected(row: ManifestAddFormRow, selected: boolean): ManifestAddFormRow {
+  return { ...row, selected, cargo: row.cargo?.map((item) => ({ ...item, selected })) };
+}
+
+export function manifestRowPackageCount(row: ManifestAddFormRow): number {
+  return row.cargo
+    ? row.cargo.reduce((sum, item) => sum + (item.selected ? Number(item.count) || 0 : 0), 0)
+    : Number(row.package_count) || 0;
 }
 
 export interface ManifestAddSubmitItem {
   waybill_id: string;
   package_count: number;
   loading_position?: number;
+  cargo_items?: Pick<CargoItem, 'code' | 'package_count'>[];
 }
 
 export function buildManifestAddSubmitItems(rows: ManifestAddFormRow[]): ManifestAddSubmitItem[] {
@@ -43,7 +71,11 @@ export function buildManifestAddSubmitItems(rows: ManifestAddFormRow[]): Manifes
     .filter((row) => row.selected)
     .map((row) => ({
       waybill_id: row.waybill_id,
-      package_count: Number(row.package_count),
+      package_count: manifestRowPackageCount(row),
       loading_position: row.loading_position.trim() ? Number(row.loading_position) : undefined,
+      ...(row.cargo ? {
+        cargo_items: row.cargo.filter((item) => item.selected)
+          .map((item) => ({ code: item.code, package_count: Number(item.count) })),
+      } : {}),
     }));
 }

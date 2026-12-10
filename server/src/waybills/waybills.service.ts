@@ -58,7 +58,7 @@ import { UpdateDeliveryDispatchDto } from './dto/update-delivery-dispatch.dto';
 import type { DeliveryDispatchSnapshot } from './delivery-dispatch.types';
 import { buildDeliveryTaskPageQuery, type DeliveryTaskPageRow } from './delivery-task-page';
 import { findHcmReadyTasks, HCM_LOCAL_SPLIT_LABEL, type DeliveryRunTaskRef } from '../delivery-runs/hcm-ready-tasks';
-import { allocatedCargoDescription, cargoDescription, remainingCargo, takeCargo, type CargoAllocation, type CargoItem } from './cargo-items';
+import { allocatedCargoDescription, cargoDescription, isValidCargoAllocation, remainingCargo, takeCargo, type CargoAllocation, type CargoItem } from './cargo-items';
 
 const sameCargo = (left: CargoItem[], right: CargoItem[]) => left.length === right.length && left.every((item, index) => {
   const other = right[index];
@@ -2860,11 +2860,8 @@ export class WaybillsService {
         }
         if (locked.cargo_items?.length) {
           const remaining = remainingCargo(locked.cargo_items, currentSplits);
-          const available = new Map(remaining.map((item) => [item.code, item.package_count]));
           const selected = prepared.line.cargo_items ?? takeCargo(remaining, prepared.package_count);
-          if (new Set(selected.map((item) => item.code)).size !== selected.length
-            || selected.some((item) => item.package_count > (available.get(item.code) ?? 0))
-            || selected.reduce((sum, item) => sum + item.package_count, 0) !== prepared.package_count) {
+          if (!isValidCargoAllocation(selected, remaining, prepared.package_count)) {
             throw new ConflictException(`Mã hàng hoặc số kiện của ${locked.waybill_code} đã thay đổi. Tải lại danh sách và kiểm tra số kiện xếp`);
           }
           cargoByWaybill.set(locked.id, selected);

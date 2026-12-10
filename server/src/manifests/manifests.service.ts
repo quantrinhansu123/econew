@@ -11,7 +11,7 @@ import { resolveTripArrivalSchedule } from '../trips/trip-arrival-schedule';
 import { UserEntity } from '../users/user.entity';
 import { WaybillSplitEntity } from '../waybills/waybill-split.entity';
 import { WaybillEntity } from '../waybills/waybill.entity';
-import { allocatedCargoDescription } from '../waybills/cargo-items';
+import { allocatedCargoDescription, isValidCargoAllocation, remainingCargo, takeCargo, type CargoAllocation } from '../waybills/cargo-items';
 import { AddWaybillsToManifestDto } from './dto/add-waybills-to-manifest.dto';
 import { WaybillSplitLoadStatus } from '../waybills/dto/waybill-split-load-status.enum';
 import { AssignManifestTripDto } from './dto/assign-manifest-trip.dto';
@@ -196,124 +196,136 @@ export class ManifestsService {
   async addWaybills(id: string, dto: AddWaybillsToManifestDto, currentUser: UserEntity): Promise<ManifestRecord> {
     this.assertRole(currentUser, [Roles.DISPATCHER, Roles.PACKER, Roles.MANAGER, Roles.DIRECTOR]);
     const manifest = await this.findOne(id, currentUser);
-    const trip = await this.assertCanAddWaybills(manifest);
+    const manifestTrip = await this.assertCanAddWaybills(manifest);
+    const trip = manifestTrip && /^\d+$/.test(String(manifestTrip.id)) ? manifestTrip : null;
 
-    type ManifestAddLine = { waybill_id: string; package_count?: number; loading_position?: number };
+    type ManifestAddLine = {
+      waybill_id: string;
+      package_count?: number;
+      loading_position?: number;
+      cargo_items?: CargoAllocation[];
+    };
     const rawLines: ManifestAddLine[] = dto.items?.length
-      ? dto.items.map((line) => ({
-        waybill_id: String(line.waybill_id),
-        package_count: line.package_count,
-        loading_position: line.loading_position,
-      }))
+      ? dto.items.map((line) => ({ ...line, waybill_id: String(line.waybill_id) }))
       : (dto.waybill_ids ?? []).map((waybillId) => ({ waybill_id: String(waybillId) }));
     if (!rawLines.length) throw new BadRequestException('Chưa chọn vận đơn để thêm vào bảng kê');
 
     const lines = [...rawLines.reduce((map, line) => map.set(line.waybill_id, line), new Map<string, ManifestAddLine>()).values()];
-    const existingLinks = await this.manifestWaybillsRepository.find({ where: { manifest_id: id } });
-    const existingIds = new Set(existingLinks.map((link) => String(link.waybill_id)));
-    const linesNeedingLink = lines.filter((line) => !existingIds.has(line.waybill_id));
-    const linesAddingPackages = lines.filter((line) => existingIds.has(line.waybill_id));
-    if (!lines.length) throw new BadRequestException('Chưa chọn vận đơn để thêm vào bảng kê');
-
-    const newIds = [...new Set(lines.map((line) => line.waybill_id))];
-    const waybills = await this.waybillsRepository.find({
-      where: { id: In(newIds), deleted_at: IsNull() } as any,
-      relations: ['order', 'dest_hub'],
-    }) as WaybillRecord[];
-    if (waybills.length !== newIds.length) throw new NotFoundException('One or more waybills not found');
-
-    const waybillById = new Map(waybills.map((waybill) => [String(waybill.id), waybill]));
-    for (const waybill of waybills) this.assertWaybillCanBeAdded(manifest, waybill);
-
-    const isTransportManifest = manifest.status !== ManifestStatus.DRAFT;
-    const now = new Date();
-    let nextPosition = existingLinks.reduce((max, link) => Math.max(max, Number(link.loading_position ?? 0)), 0);
-    const links: ManifestWaybillEntity[] = [];
-    const splitsToSave: WaybillSplitEntity[] = [];
-    const linkDispatchUpdates: Array<{ waybill_id: string; package_count: number }> = [];
-    const mutatedWaybillIds = new Set<string>();
-
-    const allocatePackages = async (line: ManifestAddLine, createLink: boolean) => {
-      const waybill = waybillById.get(line.waybill_id);
-      if (!waybill) return;
-
-      const remainingPackages = await this.getRemainingPackages(waybill);
-      const packageCount = line.package_count != null ? Number(line.package_count) : remainingPackages;
-      if (!Number.isFinite(packageCount) || packageCount <= 0) {
-        throw new BadRequestException(`Vận đơn ${waybill.waybill_code} không còn kiện để thêm vào bảng kê`);
-      }
-      if (packageCount > remainingPackages) {
-        throw new BadRequestException(`Vận đơn ${waybill.waybill_code}: số kiện vượt quá còn lại (${remainingPackages})`);
-      }
-
-      const loadingPosition = line.loading_position ?? (isTransportManifest ? ++nextPosition : null);
-      if (createLink) {
-        links.push(this.manifestWaybillsRepository.create({
-          manifest_id: id,
-          waybill_id: line.waybill_id,
-          loading_position: loadingPosition,
-          loaded_at: trip || (isTransportManifest && packageCount >= remainingPackages) ? now : null,
-          dispatch_fields: this.buildInitialDispatchFields(waybill, packageCount),
-        }));
-      } else {
-        linkDispatchUpdates.push({ waybill_id: line.waybill_id, package_count: packageCount });
-      }
-
-      splitsToSave.push(this.waybillSplitsRepository.create({
-        waybill_id: line.waybill_id,
-        trip_id: trip ? String(trip.id) : null,
-        truck_id: trip?.truck_id ? String(trip.truck_id) : null,
-        package_count: packageCount,
-        loading_position: loadingPosition,
-        load_status: this.resolveAddedSplitStatus(trip, isTransportManifest, packageCount >= remainingPackages),
-        expected_arrival_at: trip?.expected_arrival_time ?? trip?.arrival_time ?? this.computeExpectedArrivalAt(waybill),
-        created_by: currentUser.id,
-      }));
-
-      const isFullyAllocated = packageCount >= remainingPackages;
-      if (isFullyAllocated) {
-        waybill.manifest_id = id;
-        mutatedWaybillIds.add(line.waybill_id);
-        if (isTransportManifest) {
-          const waybillState = this.resolveAddedWaybillState(trip);
-          waybill.current_state = waybillState;
-          waybill.status = waybillState;
-          waybill.loaded_at = waybill.loaded_at ?? now;
-          waybill.updated_by = currentUser.id;
-          waybill.last_audit_action = 'MANIFEST_ADD_WAYBILL';
-          waybill.last_audit_user_id = currentUser.id;
-          waybill.last_audit_at = now;
-        }
-      }
-    };
-
-    for (const line of linesNeedingLink) {
-      await allocatePackages(line, true);
-    }
-    for (const line of linesAddingPackages) {
-      await allocatePackages(line, false);
-    }
-
     await this.runInTransaction(async (manager) => {
       const linksRepository = manager?.getRepository(ManifestWaybillEntity) ?? this.manifestWaybillsRepository;
       const splitsRepository = manager?.getRepository(WaybillSplitEntity) ?? this.waybillSplitsRepository;
       const waybillsRepository = manager?.getRepository(WaybillEntity) ?? this.waybillsRepository;
-      if (links.length) await linksRepository.save(links as any);
-      if (splitsToSave.length) await splitsRepository.save(splitsToSave);
+      const waybills = await waybillsRepository.find({
+        where: { id: In(lines.map((line) => line.waybill_id)), deleted_at: IsNull() },
+        relations: ['order', 'dest_hub'],
+        // Load relations separately so PostgreSQL can lock only the waybill rows.
+        relationLoadStrategy: 'query',
+        order: { id: 'ASC' },
+        ...(manager ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+      }) as WaybillRecord[];
+      if (waybills.length !== lines.length) throw new NotFoundException('One or more waybills not found');
+      const currentManifest = manager ? await manager.getRepository(ManifestEntity).findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      }) : manifest;
+      if (!currentManifest) throw new NotFoundException('Manifest not found');
+      this.assertManifestAccess(currentManifest, currentUser);
+      if (currentManifest.status !== manifest.status) {
+        throw new ConflictException('Trạng thái bảng kê đã thay đổi. Tải lại bảng kê trước khi thêm đơn');
+      }
+      const waybillById = new Map(waybills.map((waybill) => [String(waybill.id), waybill]));
+      for (const waybill of waybills) this.assertWaybillCanBeAdded(manifest, waybill);
 
-      for (const update of linkDispatchUpdates) {
-        const link = existingLinks.find((row) => String(row.waybill_id) === update.waybill_id);
-        if (!link) continue;
-        const currentQty = Number((link.dispatch_fields as Record<string, unknown> | null)?.so_luong ?? 0);
-        link.dispatch_fields = {
-          ...(link.dispatch_fields ?? {}),
-          so_luong: String(currentQty + update.package_count),
-        };
-        await linksRepository.save(link);
+      const existingLinks = await linksRepository.find({ where: { manifest_id: id } });
+      const existingByWaybill = new Map(existingLinks.map((link) => [String(link.waybill_id), link]));
+      const orderedLines = [
+        ...lines.filter((line) => !existingByWaybill.has(line.waybill_id)),
+        ...lines.filter((line) => existingByWaybill.has(line.waybill_id)),
+      ];
+      const isTransportManifest = manifest.status !== ManifestStatus.DRAFT;
+      const now = new Date();
+      let nextPosition = existingLinks.reduce((max, link) => Math.max(max, Number(link.loading_position ?? 0)), 0);
+      const links: ManifestWaybillEntity[] = [];
+      const splitsToSave: WaybillSplitEntity[] = [];
+      const updatedLinks: ManifestWaybillEntity[] = [];
+      const updatedWaybills: WaybillRecord[] = [];
+
+      for (const line of orderedLines) {
+        const waybill = waybillById.get(line.waybill_id)!;
+        const splits = await splitsRepository.find({ where: { waybill_id: line.waybill_id } });
+        const allocated = splits.reduce((sum, row) => sum + Number(row.package_count ?? 0), 0);
+        const remainingPackages = this.resolveTotalPackages(waybill) - allocated;
+        const packageCount = line.package_count ?? remainingPackages;
+        if (!Number.isInteger(packageCount) || packageCount <= 0) {
+          throw new BadRequestException(`Vận đơn ${waybill.waybill_code} không còn kiện để thêm vào bảng kê`);
+        }
+        if (packageCount > remainingPackages) {
+          throw new BadRequestException(`Vận đơn ${waybill.waybill_code}: số kiện vượt quá còn lại (${remainingPackages})`);
+        }
+
+        let cargoItems: CargoAllocation[] | null = null;
+        if (waybill.cargo_items?.length) {
+          const remaining = remainingCargo(waybill.cargo_items, splits);
+          cargoItems = line.cargo_items ?? takeCargo(remaining, packageCount);
+          if (!isValidCargoAllocation(cargoItems, remaining, packageCount)) {
+            throw new ConflictException(`Mã hàng hoặc số kiện của ${waybill.waybill_code} đã thay đổi. Tải lại danh sách và kiểm tra số kiện xếp`);
+          }
+        } else if (line.cargo_items) {
+          throw new ConflictException(`Vận đơn ${waybill.waybill_code} không còn chi tiết mã hàng`);
+        }
+
+        const loadingPosition = line.loading_position ?? (isTransportManifest ? ++nextPosition : null);
+        const isFullyAllocated = packageCount >= remainingPackages;
+        const existingLink = existingByWaybill.get(line.waybill_id);
+        if (existingLink) {
+          const currentQty = Number((existingLink.dispatch_fields as Record<string, unknown> | null)?.so_luong ?? 0);
+          existingLink.dispatch_fields = {
+            ...(existingLink.dispatch_fields ?? {}),
+            so_luong: String(currentQty + packageCount),
+          };
+          updatedLinks.push(existingLink);
+        } else {
+          links.push(linksRepository.create({
+            manifest_id: id,
+            waybill_id: line.waybill_id,
+            loading_position: loadingPosition,
+            loaded_at: trip || (isTransportManifest && isFullyAllocated) ? now : null,
+            dispatch_fields: this.buildInitialDispatchFields(waybill, packageCount),
+          }));
+        }
+
+        splitsToSave.push(splitsRepository.create({
+          waybill_id: line.waybill_id,
+          trip_id: trip ? String(trip.id) : null,
+          truck_id: trip?.truck_id ? String(trip.truck_id) : null,
+          package_count: packageCount,
+          cargo_items: cargoItems,
+          loading_position: loadingPosition,
+          load_status: this.resolveAddedSplitStatus(trip, isTransportManifest, isFullyAllocated),
+          expected_arrival_at: trip?.expected_arrival_time ?? trip?.arrival_time ?? this.computeExpectedArrivalAt(waybill),
+          created_by: currentUser.id,
+        }));
+
+        if (isFullyAllocated) {
+          waybill.manifest_id = id;
+          updatedWaybills.push(waybill);
+          if (isTransportManifest) {
+            const waybillState = this.resolveAddedWaybillState(trip);
+            waybill.current_state = waybillState;
+            waybill.status = waybillState;
+            waybill.loaded_at = waybill.loaded_at ?? now;
+            waybill.updated_by = currentUser.id;
+            waybill.last_audit_action = 'MANIFEST_ADD_WAYBILL';
+            waybill.last_audit_user_id = currentUser.id;
+            waybill.last_audit_at = now;
+          }
+        }
       }
 
-      const waybillsToSave = waybills.filter((waybill) => mutatedWaybillIds.has(String(waybill.id)));
-      if (waybillsToSave.length) await waybillsRepository.save(waybillsToSave as any);
+      if (links.length) await linksRepository.save(links as any);
+      if (splitsToSave.length) await splitsRepository.save(splitsToSave);
+      if (updatedLinks.length) await linksRepository.save(updatedLinks);
+      if (updatedWaybills.length) await waybillsRepository.save(updatedWaybills as any);
       await this.refreshTotals(manifest, waybills, currentUser.id, manager);
     });
     return this.findOne(id, currentUser);
@@ -1184,12 +1196,6 @@ export class ManifestsService {
     const fromWaybill = Number(waybill.package_count ?? 0);
     const fromOrder = Number(waybill.order?.package_count ?? 0);
     return Math.max(1, fromWaybill, fromOrder);
-  }
-
-  private async getRemainingPackages(waybill: WaybillRecord): Promise<number> {
-    const splits = await this.waybillSplitsRepository.find({ where: { waybill_id: String(waybill.id) } });
-    const allocated = splits.reduce((sum, row) => sum + Number(row.package_count ?? 0), 0);
-    return this.resolveTotalPackages(waybill) - allocated;
   }
 
   private computeExpectedArrivalAt(waybill: WaybillRecord): Date {

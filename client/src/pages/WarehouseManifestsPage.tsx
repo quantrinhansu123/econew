@@ -9,6 +9,7 @@ import { SearchableSelect } from '../components/ui/SearchableSelect';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 import AddEditManifestDialog from './warehouse/manifests/dialogs/AddEditManifestDialog';
 import AddWaybillsToManifestDialog from './warehouse/manifests/dialogs/AddWaybillsToManifestDialog';
+import type { ManifestAddSubmitItem } from './warehouse/manifests/addManifestFormUtils';
 import PrintManifestDialog from './warehouse/manifests/dialogs/PrintManifestDialog';
 import type { AuthUserProfile } from './login/types';
 import AssignManifestTripDialog from './warehouse/manifests/dialogs/AssignManifestTripDialog';
@@ -416,7 +417,7 @@ export default function WarehouseManifestsPage() {
       setIsWaybillLoading(false);
     }
   }
-  async function submitAddWaybills(items: Array<{ waybill_id: string; package_count: number; loading_position?: number }>) {
+  async function submitAddWaybills(items: ManifestAddSubmitItem[]) {
     if (!addWaybillsManifest || !items.length) return;
     setIsSubmitting(true);
     setAddWaybillsError('');

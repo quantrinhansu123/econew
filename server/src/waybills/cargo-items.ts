@@ -19,6 +19,18 @@ export function takeCargo<T extends CargoAllocation>(items: T[], count: number):
   return selected;
 }
 
+export function isValidCargoAllocation(
+  selected: CargoAllocation[],
+  remaining: CargoAllocation[],
+  packageCount: number,
+): boolean {
+  const available = new Map(remaining.map((item) => [item.code, item.package_count]));
+  return new Set(selected.map((item) => item.code)).size === selected.length
+    && selected.every((item) => Number.isInteger(item.package_count)
+      && item.package_count > 0 && item.package_count <= (available.get(item.code) ?? 0))
+    && selected.reduce((sum, item) => sum + item.package_count, 0) === packageCount;
+}
+
 export function remainingCargo<T extends CargoAllocation>(items: T[], splits: { cargo_items?: CargoAllocation[] | null; package_count: number }[]): T[] {
   const allocated = new Map<string, number>();
   let unmapped = 0;

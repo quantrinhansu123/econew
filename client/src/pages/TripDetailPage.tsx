@@ -18,6 +18,7 @@ import EditTripTransportDialog from './trips/dialogs/EditTripTransportDialog';
 import { canConfirmTripArrival } from './trips/tripKanbanUtils';
 import { buildTripScheduleRouteStops, toLocalDateTimeInput } from './trips/tripScheduleUtils';
 import AddWaybillsToManifestDialog from './warehouse/manifests/dialogs/AddWaybillsToManifestDialog';
+import type { ManifestAddSubmitItem } from './warehouse/manifests/addManifestFormUtils';
 import { buildInventoryTripLinesQuery, filterManifestAddableInventoryRows, isIncompleteSplitRow } from './warehouse/inventory/inventoryTripLines';
 import type { WaybillInventoryItem } from './warehouse/inventory/types';
 import type { AddWaybillsFormState, LoadPlanningManifest } from './warehouse/manifests/types';
@@ -369,7 +370,7 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
       setWaybillChoices([]); setWaybillTotal(0);
     } finally { setIsWaybillLoading(false); }
   }
-  async function submitAddWaybills(items: Array<{ waybill_id: string; package_count: number; loading_position?: number }>) {
+  async function submitAddWaybills(items: ManifestAddSubmitItem[]) {
     if (!manifest || !items.length) return;
     setIsSubmitting(true); setAddWaybillsError('');
     try {

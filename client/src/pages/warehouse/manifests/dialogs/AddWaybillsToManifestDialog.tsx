@@ -1,10 +1,12 @@
 import { createPortal } from 'react-dom';
 import { clsx } from 'clsx';
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Plus, Search, X } from 'lucide-react';
 import {
   buildManifestAddFormRows,
   buildManifestAddSubmitItems,
+  manifestRowPackageCount,
+  setManifestRowSelected,
   type ManifestAddFormRow,
   type ManifestAddSubmitItem,
 } from '../addManifestFormUtils';
@@ -42,32 +44,35 @@ export default function AddWaybillsToManifestDialog({
   onClose,
   onSubmit,
 }: Props) {
-  const [rows, setRows] = useState<ManifestAddFormRow[]>([]);
+  const [rows, setRows] = useState(() => buildManifestAddFormRows(waybills));
+  const [previousSource, setPreviousSource] = useState({ isOpen, waybills });
   const [localError, setLocalError] = useState('');
 
-  useEffect(() => {
-    if (!isOpen) return;
-    setRows((prev) => {
-      const prevById = new Map(prev.map((row) => [row.waybill_id, row]));
-      return buildManifestAddFormRows(waybills).map((row) => {
-        const existing = prevById.get(row.waybill_id);
-        if (!existing) return row;
-        return {
-          ...row,
-          selected: existing.selected,
-          package_count: existing.package_count,
-          loading_position: existing.loading_position,
-        };
+  if (isOpen !== previousSource.isOpen || waybills !== previousSource.waybills) {
+    setPreviousSource({ isOpen, waybills });
+    const previousRows = new Map((isOpen && previousSource.isOpen ? rows : [])
+      .map((row) => [row.waybill_id, row]));
+    setRows(buildManifestAddFormRows(waybills).map((row) => {
+      const existing = previousRows.get(row.waybill_id);
+      if (!existing) return row;
+      const previousCargo = new Map(existing.cargo?.map((item) => [item.code, item]));
+      const cargo = row.cargo?.map((item) => {
+        const previousItem = previousCargo.get(item.code);
+        return previousItem ? { ...item, count: previousItem.count, selected: previousItem.selected } : item;
       });
-    });
+      return {
+        ...row,
+        cargo,
+        selected: cargo ? cargo.some((item) => item.selected) : existing.selected,
+        package_count: existing.package_count,
+        loading_position: existing.loading_position,
+      };
+    }));
     setLocalError('');
-  }, [isOpen, waybills]);
+  }
 
-  const selectedRows = useMemo(() => rows.filter((row) => row.selected), [rows]);
-  const selectedPackageTotal = useMemo(
-    () => selectedRows.reduce((sum, row) => sum + (Number(row.package_count) || 0), 0),
-    [selectedRows],
-  );
+  const selectedRows = rows.filter((row) => row.selected);
+  const selectedPackageTotal = selectedRows.reduce((sum, row) => sum + manifestRowPackageCount(row), 0);
   const totalPages = Math.max(1, Math.ceil(total / formState.limit));
   const allSelected = rows.length > 0 && rows.every((row) => row.selected);
 
@@ -80,31 +85,44 @@ export default function AddWaybillsToManifestDialog({
   };
 
   const toggleAll = () => {
-    setRows((prev) => prev.map((row) => ({ ...row, selected: !allSelected })));
+    setRows((prev) => prev.map((row) => setManifestRowSelected(row, !allSelected)));
+  };
+
+  const updateCargo = (row: ManifestAddFormRow, code: string, patch: { count?: string; selected?: boolean }) => {
+    const cargo = row.cargo?.map((item) => item.code === code ? { ...item, ...patch } : item);
+    updateRow(row.waybill_id, { cargo, selected: cargo?.some((item) => item.selected) ?? false });
   };
 
   const handleSubmit = () => {
     setLocalError('');
-    const items = buildManifestAddSubmitItems(rows);
-    if (!items.length) {
+    if (!selectedRows.length) {
       setLocalError('Chọn ít nhất một vận đơn để thêm vào bảng kê.');
       return;
     }
-    const missingQty = selectedRows.find((row) => !String(row.package_count).trim());
+    const missingQty = selectedRows.find((row) => !row.cargo && !row.package_count.trim());
     if (missingQty) {
       setLocalError(`Nhập số kiện cho ${missingQty.waybill_code}.`);
       return;
     }
-    const invalid = rows.find((row) => {
-      if (!row.selected) return false;
-      const count = Number(row.package_count);
-      return !Number.isFinite(count) || count < 1 || count > row.max_package_count;
+    for (const row of selectedRows) {
+      const invalidItem = row.cargo?.find((item) => {
+        const count = Number(item.count);
+        return item.selected && (!Number.isInteger(count) || count < 1 || count > item.available);
+      });
+      if (invalidItem) {
+        setLocalError(`Số kiện của mã ${invalidItem.code} (${row.waybill_code}) phải từ 1 đến ${invalidItem.available}.`);
+        return;
+      }
+    }
+    const invalid = selectedRows.find((row) => {
+      const count = manifestRowPackageCount(row);
+      return !Number.isInteger(count) || count < 1 || count > row.max_package_count;
     });
     if (invalid) {
       setLocalError(`Số kiện của ${invalid.waybill_code} phải từ 1 đến ${invalid.max_package_count}.`);
       return;
     }
-    onSubmit(items);
+    onSubmit(buildManifestAddSubmitItems(selectedRows));
   };
 
   const displayError = localError || error;
@@ -129,7 +147,7 @@ export default function AddWaybillsToManifestDialog({
             <p className="text-[18px] font-black text-foreground">Thêm đơn tồn vào bảng kê</p>
             <p className="text-[13px] text-muted-foreground">
               {manifestLabel ? `${manifestLabel} · ` : ''}
-              Chọn đơn và nhập số kiện
+              Chọn mã hàng và số kiện cần thêm
               {originHubLabel !== '—' ? ` · Xuất phát ${originHubLabel}` : ''}
             </p>
           </div>
@@ -152,7 +170,7 @@ export default function AddWaybillsToManifestDialog({
 
         <div className="min-h-0 flex-1 overflow-auto custom-scrollbar p-6">
           {displayError ? (
-            <div className="mb-3 flex gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
+            <div role="alert" className="mb-3 flex gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
               <AlertTriangle size={14} className="mt-0.5 shrink-0" />
               {displayError}
             </div>
@@ -188,6 +206,7 @@ export default function AddWaybillsToManifestDialog({
                     </th>
                     <th className="border-b border-r border-border px-4 py-3 text-left">Mã vận đơn</th>
                     <th className="border-b border-r border-border px-4 py-3 text-left">Tỉnh đến</th>
+                    <th className="min-w-60 border-b border-r border-border px-4 py-3 text-left">Mã hàng còn tồn</th>
                     <th className="border-b border-r border-border px-4 py-3 text-center">Số kiện</th>
                     <th className="border-b border-r border-border px-4 py-3 text-center">Vị trí xếp hàng</th>
                     <th className="border-b border-border px-4 py-3 text-center">Ngày tới</th>
@@ -200,7 +219,7 @@ export default function AddWaybillsToManifestDialog({
                         <input
                           type="checkbox"
                           checked={row.selected}
-                          onChange={(e) => updateRow(row.waybill_id, { selected: e.target.checked })}
+                          onChange={(e) => updateRow(row.waybill_id, setManifestRowSelected(row, e.target.checked))}
                           className="h-4 w-4 rounded border-border text-primary focus:ring-primary/30"
                           aria-label={`Chọn ${row.waybill_code}`}
                         />
@@ -212,13 +231,41 @@ export default function AddWaybillsToManifestDialog({
                         {row.noi_den}
                       </td>
                       <td className="border-r border-border px-4 py-3">
+                        {row.cargo?.map((item) => (
+                          <div key={item.code} className="flex items-center gap-2 py-1">
+                            <label className="flex min-w-0 flex-1 items-center gap-2 break-all text-xs font-bold">
+                              <input
+                                type="checkbox"
+                                className="size-4 shrink-0 accent-primary"
+                                checked={item.selected}
+                                onChange={(e) => updateCargo(row, item.code, { selected: e.target.checked })}
+                              />
+                              {item.code}
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={item.available}
+                              value={item.count}
+                              disabled={!item.selected}
+                              aria-label={`Số kiện ${item.code} trên ${row.waybill_code}`}
+                              onChange={(e) => updateCargo(row, item.code, { count: e.target.value })}
+                              className="w-16 rounded-md border border-border px-2 py-1 text-right disabled:opacity-50"
+                            />
+                            <span className="shrink-0 text-xs text-muted-foreground">/ {item.available}</span>
+                          </div>
+                        )) ?? <span className="text-sm text-muted-foreground">—</span>}
+                      </td>
+                      <td className="border-r border-border px-4 py-3">
                         <input
                           type="number"
                           min={1}
                           max={row.max_package_count}
-                          value={row.package_count}
+                          value={row.cargo ? (row.selected ? manifestRowPackageCount(row) : '') : row.package_count}
+                          readOnly={Boolean(row.cargo)}
                           disabled={!row.selected}
                           onChange={(e) => updateRow(row.waybill_id, { package_count: e.target.value })}
+                          aria-label={`Tổng số kiện ${row.waybill_code}`}
                           title={`Tối đa ${row.max_package_count} kiện`}
                           className="h-11 w-full min-w-[88px] rounded-lg border border-violet-300 bg-violet-50 px-2 text-center text-[15px] font-extrabold outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
                         />
@@ -231,6 +278,7 @@ export default function AddWaybillsToManifestDialog({
                           value={row.loading_position}
                           disabled={!row.selected}
                           onChange={(e) => updateRow(row.waybill_id, { loading_position: e.target.value })}
+                          aria-label={`Vị trí xếp hàng ${row.waybill_code}`}
                           placeholder="VT"
                           className="h-11 w-full min-w-[88px] rounded-lg border border-yellow-300 bg-yellow-50 px-2 text-center text-[15px] font-bold outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
                         />
