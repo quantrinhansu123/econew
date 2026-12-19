@@ -420,20 +420,24 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
     });
   }
   function printManifest() {
-    if (!trip?.manifest_id) return;
-    window.open(`/print/manifest/${trip.manifest_id}`, '_blank', 'noopener');
+    const manifestId = trip?.manifest_id;
+    if (!manifestId) return;
+    confirmLeaveManifest(() => navigate(`/print/manifest/${manifestId}`), 'Bỏ thay đổi và mở bản in');
   }
 
   function handleBack() {
+    confirmLeaveManifest(() => onClose ? onClose() : navigate(-1), 'Bỏ thay đổi và đóng');
+  }
+
+  function confirmLeaveManifest(onConfirm: () => void, confirmLabel: string) {
     if (isSubmitting) return;
-    const close = () => onClose ? onClose() : navigate(-1);
     const hasDraftChanges = manifestEditActive && ((manifestNoteDraft ?? manifest?.note ?? '') !== (manifest?.note ?? '') || allManifestWaybills.some((waybill, index) => (
       String(positionDrafts[String(waybill.id)] ?? waybill.loading_position ?? index + 1) !== String(waybill.loading_position || index + 1)
       || String(packageDrafts[String(waybill.id)] ?? waybill.package_count ?? 1) !== String(waybill.package_count || 1)
     )));
     if (hasDraftChanges) {
-      setConfirmDialog({ title: 'Đóng khi chưa lưu?', message: 'Thay đổi vị trí, số kiện hoặc ghi chú BK chưa được lưu. Chọn Hủy để quay lại lưu bảng kê.', confirmLabel: 'Bỏ thay đổi và đóng', onConfirm: close });
-    } else close();
+      setConfirmDialog({ title: 'Rời chi tiết chuyến khi chưa lưu?', message: 'Thay đổi vị trí, số kiện hoặc ghi chú BK chưa được lưu. Chọn Hủy để quay lại lưu bảng kê.', confirmLabel, onConfirm });
+    } else onConfirm();
   }
 
   const costManifestId = trip?.manifest_id ?? manifest?.id ?? null;
@@ -583,7 +587,7 @@ function TripInfo({ trip, manifest, truck, hubs, canOperateTrip, canEditTrip, is
             {action === 'start' ? 'Khởi hành' : action === 'arrive' ? 'Đến hub' : action === 'complete' ? 'Hoàn tất' : 'Hủy'}
           </button>
         ))}
-        {trip.manifest_id && <button type="button" onClick={() => void printManifest()} className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-bold text-slate-800"><Printer size={13} className="mr-1 inline" />In bảng kê</button>}
+        {trip.manifest_id && <button type="button" onClick={printManifest} className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-bold text-slate-800"><Printer size={13} className="mr-1 inline" />In bảng kê</button>}
         {canEditTrip && trip.manifest_id && String(trip.status || '') !== 'CANCELLED' && !isEditingManifest && <button type="button" onClick={openManifestEditor} className="h-8 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-bold text-amber-800"><Pencil size={13} className="mr-1 inline" />Sửa bảng kê</button>}
         {isEditingManifest && <button type="button" disabled={isSubmitting} onClick={saveManifestPositions} className="h-8 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-bold text-emerald-700 disabled:opacity-40"><Save size={13} className="mr-1 inline" />Lưu bảng kê</button>}
         {isEditingManifest && <button type="button" disabled={isSubmitting} onClick={closeManifestEditor} className="h-8 rounded-lg border border-border bg-white px-2 text-[11px] font-bold text-muted-foreground disabled:opacity-40"><X size={13} className="mr-1 inline" />Đóng sửa</button>}
