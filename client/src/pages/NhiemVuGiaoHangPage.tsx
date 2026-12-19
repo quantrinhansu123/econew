@@ -228,12 +228,12 @@ export default function NhiemVuGiaoHangPage() {
 
   function printFilteredList() {
     const tab = window.open('about:blank', '_blank');
-    if (!tab) { setActionError('Trình duyệt đã chặn cửa sổ in.'); return; }
     try {
       saveInventoryPrintPayload(filteredListPayload());
-      tab.location.replace('/print/inventory-stock');
+      if (tab) tab.location.replace('/print/inventory-stock');
+      else window.location.assign('/print/inventory-stock');
     } catch {
-      tab.close();
+      tab?.close();
       setActionError('Không chuẩn bị được danh sách in.');
     }
   }

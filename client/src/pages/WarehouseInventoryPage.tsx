@@ -871,10 +871,7 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
       return;
     }
     const printWindow = window.open('about:blank', '_blank');
-    if (!printWindow) {
-      setActionError('Trình duyệt đã chặn cửa sổ in. Vui lòng cho phép cửa sổ bật lên.');
-      return;
-    }
+    // Nếu trình duyệt chặn popup, mở trang in ngay trong tab hiện tại thay vì báo lỗi.
     setIsPrinting(true);
     try {
       const loadedRows = await loadAllInventoryRows(filters, variant);
@@ -891,9 +888,10 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
         },
       );
       saveInventoryPrintPayload(sheets);
-      printWindow.location.replace('/print/inventory-stock');
+      if (printWindow) printWindow.location.replace('/print/inventory-stock');
+      else window.location.assign('/print/inventory-stock');
     } catch (err) {
-      printWindow.close();
+      printWindow?.close();
       setActionError(err instanceof ApiError ? err.message : 'Không thể tải đầy đủ dữ liệu để in.');
     } finally {
       setIsPrinting(false);
