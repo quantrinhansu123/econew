@@ -3,7 +3,7 @@ import { ApiError, apiRequest } from '../../../lib/api';
 import { loadRemainingPages } from '../../../lib/loadRemainingPages';
 import { getStoredAuthUser } from '../../../lib/authUser';
 import type { IncomingTrip, IncomingTripListResponse } from './types';
-import { isInTransitTrip, MANAGER_ROLES, POLLING_INTERVAL_MS } from './incomingTripUtils';
+import { isInTransitTrip, MANAGER_ROLES } from './incomingTripUtils';
 
 export type IncomingTripsSource = 'overview' | 'expected-arrivals';
 
@@ -87,15 +87,8 @@ export function useIncomingTrips(options?: { source?: IncomingTripsSource }) {
 
   useEffect(() => {
     const initialLoadId = window.setTimeout(() => void fetchIncomingTrips(true), 0);
-    const refreshIfVisible = () => {
-      if (!document.hidden && !activeRequest.current) void fetchIncomingTrips(false);
-    };
-    const intervalId = window.setInterval(refreshIfVisible, POLLING_INTERVAL_MS);
-    document.addEventListener('visibilitychange', refreshIfVisible);
     return () => {
       window.clearTimeout(initialLoadId);
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshIfVisible);
       activeRequest.current?.abort();
       activeRequest.current = null;
     };

@@ -5,6 +5,7 @@ import {
   Eye,
   FileSpreadsheet,
   Loader2,
+  RefreshCw,
   Save,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,7 +13,6 @@ import { createPortal } from "react-dom";
 import DraggableScrollTableContainer from "../../components/ui/DraggableScrollTableContainer";
 import CashFundSelect from "../../components/finance/CashFundSelect";
 import { ApiError, apiRequest } from "../../lib/api";
-import { SALARY_ADVANCES_CHANGED_EVENT, SALARY_ADVANCES_CHANGED_STORAGE_KEY } from "../../lib/salaryAdvanceSync";
 import {
   formatAmountInput,
   formatAmountInputFromNumber,
@@ -223,25 +223,6 @@ export default function FinancePayrollPage() {
     };
   }, [load]);
 
-  useEffect(() => {
-    const refresh = () => {
-      if (!document.hidden) void load(true);
-    };
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === SALARY_ADVANCES_CHANGED_STORAGE_KEY) refresh();
-    };
-    window.addEventListener(SALARY_ADVANCES_CHANGED_EVENT, refresh);
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.removeEventListener(SALARY_ADVANCES_CHANGED_EVENT, refresh);
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [load]);
-
   const dirtyRows = useMemo(
     () => rows.filter((row) => drafts[String(row.id)]?.dirty),
     [rows, drafts],
@@ -388,6 +369,16 @@ export default function FinancePayrollPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading || savingAll || Boolean(savingId)}
+            className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-white px-3 text-sm font-bold text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+            title="Cập nhật bảng lương"
+          >
+            {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+            Cập nhật
+          </button>
           {dirtyRows.length > 0 && (
             <button
               type="button"

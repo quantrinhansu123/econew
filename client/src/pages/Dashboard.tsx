@@ -51,8 +51,6 @@ const Dashboard: React.FC = () => {
 
   useEffect(() => {
     queueMicrotask(() => void loadAlerts());
-    window.addEventListener('focus', loadAlerts);
-    return () => window.removeEventListener('focus', loadAlerts);
   }, []);
 
   return (

@@ -345,6 +345,7 @@ export default function WarehouseIncomingPage({
         isLoading={isLoading}
         error={exportError || error}
         updatedAt={updatedAt}
+        onRefresh={() => void refresh(true)}
         compact={mode === 'expected-arrivals'}
         keyword={keyword}
         onKeywordChange={setKeyword}

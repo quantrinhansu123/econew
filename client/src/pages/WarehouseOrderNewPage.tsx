@@ -236,16 +236,6 @@ export default function WarehouseOrderNewPage({
   }, [assignedHubIds, embeddedWaybillId, loadBills, loadNextWaybillCode, location.state, loginName, searchParams]);
 
   useEffect(() => {
-    const refreshHubsAfterCatalogEdit = () => {
-      void apiRequest<HubSummary[] | { data?: HubSummary[]; hubs?: HubSummary[] }>('/hubs/active')
-        .then((response) => setHubs(extractList(response).filter(normalizeActive)))
-        .catch(() => undefined);
-    };
-    window.addEventListener('focus', refreshHubsAfterCatalogEdit);
-    return () => window.removeEventListener('focus', refreshHubsAfterCatalogEdit);
-  }, []);
-
-  useEffect(() => {
     const state = location.state as { maKh?: string; nguoiGui?: string; waybillId?: string } | null;
     const waybillId = editWaybillId || state?.waybillId?.trim() || '';
 

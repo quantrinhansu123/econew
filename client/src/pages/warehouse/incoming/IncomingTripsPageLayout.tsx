@@ -31,6 +31,7 @@ interface IncomingTripsPageLayoutProps {
   isLoading: boolean;
   error: string;
   updatedAt: Date | null;
+  onRefresh: () => void;
   keyword?: string;
   onKeywordChange?: (value: string) => void;
   filterFromDate?: string;
@@ -65,6 +66,7 @@ export function IncomingTripsPageLayout({
   isLoading,
   error,
   updatedAt,
+  onRefresh,
   keyword = '',
   onKeywordChange,
   filterFromDate = '',
@@ -126,6 +128,10 @@ export function IncomingTripsPageLayout({
               <h1 className="truncate text-[15px] font-extrabold text-foreground md:text-[17px]">{title}</h1>
             </div>
             <UpdatedAt isLoading={isLoading} updatedAt={updatedAt} />
+            <button type="button" onClick={onRefresh} disabled={isLoading} title="Cập nhật danh sách" aria-label="Cập nhật danh sách chuyến xe" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-[12px] font-bold text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50">
+              <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+              <span>Cập nhật</span>
+            </button>
           </div>
           {isLoading ? (
             <IncomingStateBlock icon={<Loader2 className="animate-spin" size={22} />} title="Đang tải danh sách xe" />
@@ -208,6 +214,10 @@ export function IncomingTripsPageLayout({
               />
               {headerActions}
               <UpdatedAt isLoading={isLoading} updatedAt={updatedAt} />
+              <button type="button" onClick={onRefresh} disabled={isLoading} title="Cập nhật danh sách" aria-label="Cập nhật danh sách chuyến xe" className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-[12px] font-bold text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50">
+                <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
+                <span>Cập nhật</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">

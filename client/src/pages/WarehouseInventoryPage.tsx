@@ -6,7 +6,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest } from '../lib/api';
 import { loadRemainingPages } from '../lib/loadRemainingPages';
 import { formatMoney } from '../lib/formatMoney';
-import { notifyWaybillListChanged, WAYBILL_LIST_CHANGED_EVENT, WAYBILL_LIST_CHANGED_STORAGE_KEY } from '../lib/waybillListSync';
+import { notifyWaybillListChanged } from '../lib/waybillListSync';
 import { DayPicker } from '../components/ui/DayPicker';
 import { DateRangePicker } from '../components/ui/DateRangePicker';
 import { FilterSelect } from '../components/ui/FilterSelect';
@@ -575,32 +575,6 @@ export default function WarehouseInventoryPage({ variant = 'split-pending' }: { 
   }
 
   useEffect(() => { loadInventoryRef.current = loadInventory; });
-
-  useEffect(() => {
-    if (!canViewPage) return undefined;
-
-    const refreshSilently = () => void loadInventoryRef.current({ silent: true });
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === WAYBILL_LIST_CHANGED_STORAGE_KEY) refreshSilently();
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') refreshSilently();
-    };
-
-    window.addEventListener(WAYBILL_LIST_CHANGED_EVENT, refreshSilently);
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('focus', refreshSilently);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    const refreshInterval = window.setInterval(refreshSilently, 30_000);
-
-    return () => {
-      window.removeEventListener(WAYBILL_LIST_CHANGED_EVENT, refreshSilently);
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('focus', refreshSilently);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.clearInterval(refreshInterval);
-    };
-  }, [canViewPage]);
 
   async function updateCustomerPaymentStatus() {
     if (!selectedWaybillIds.length || !canUpdateCustomerPayment) return;

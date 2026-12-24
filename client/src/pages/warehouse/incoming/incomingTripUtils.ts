@@ -4,7 +4,6 @@ import { isArrivedTripStatus } from '../manifests/manifestHubUtils';
 
 export type OriginLane = 'HAN' | 'HCM';
 
-export const POLLING_INTERVAL_MS = 30_000;
 export const MANAGER_ROLES = 32 | 64;
 export const FINANCE_ROLES = 16 | 32 | 64;
 

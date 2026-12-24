@@ -8,7 +8,6 @@ interface Props { hubId: string; address: string; hasStreetAddress: boolean; bil
 const numberFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 });
 const resetFormat = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 const REFRESH_EVENT = 'eco-distance-usage-refresh';
-const AUTO_ESTIMATE_DELAY_MS = 1_000;
 
 export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddress, billKey, disabled }: Props) {
   const [usage, setUsage] = useState<DeliveryDistanceUsage | null>(null);
@@ -24,7 +23,6 @@ export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddr
   const currentScope = useRef(scope);
   const mounted = useRef(false);
   const inFlight = useRef(false);
-  const attemptedScope = useRef<string | null>(null);
   useLayoutEffect(() => { currentScope.current = scope; }, [scope]);
 
   useEffect(() => {
@@ -42,32 +40,13 @@ export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddr
       }
     };
     const refresh = () => { void refreshUsage(); };
-    refresh();
-    const interval = window.setInterval(refresh, 60_000);
-    window.addEventListener('focus', refresh);
     window.addEventListener(REFRESH_EVENT, refresh);
-    document.addEventListener('visibilitychange', refresh);
     return () => {
       mounted.current = false;
       abort.abort();
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refresh);
       window.removeEventListener(REFRESH_EVENT, refresh);
-      document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
-
-  useEffect(() => {
-    if (!usage?.configured) return;
-    const resetTimes = [usage.directions, ...(needsGeocoding ? [usage.geocoding] : [])]
-      .filter(item => item.blocked)
-      .flatMap(item => [item.remaining === 0 ? item.resets_at : null, item.minute_remaining === 0 ? item.minute_resets_at : null, item.blocked_until])
-      .filter((value): value is string => Boolean(value))
-      .map(value => Date.parse(value)).filter(value => value > Date.now());
-    if (!resetTimes.length) return;
-    const timeout = window.setTimeout(() => window.dispatchEvent(new Event(REFRESH_EVENT)), Math.min(60_000, Math.min(...resetTimes) - Date.now() + 250));
-    return () => window.clearTimeout(timeout);
-  }, [usage, needsGeocoding]);
 
   const blocked = isDistanceBlocked(usage, needsGeocoding);
   const missingLocation = needsGeocoding && !hasStreetAddress;
@@ -75,8 +54,6 @@ export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddr
   const calculate = useCallback(async () => {
     if (inFlight.current || !canCalculate) return;
     inFlight.current = true;
-    // A failed attempt also counts: polling usage must never retry the same input.
-    attemptedScope.current = scope;
     setCalculating(true);
     setOutcome(null);
     const requestScope = scope;
@@ -100,18 +77,9 @@ export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddr
     }
   }, [canCalculate, scope, hubId, address, needsGeocoding, coordinates]);
 
-  useEffect(() => {
-    // Coordinates are an explicit override and are calculated only by the button.
-    if (!needsGeocoding || !canCalculate || calculating) return;
-    const timeout = window.setTimeout(() => {
-      if (currentScope.current === scope && attemptedScope.current !== scope) void calculate();
-    }, AUTO_ESTIMATE_DELAY_MS);
-    return () => window.clearTimeout(timeout);
-  }, [needsGeocoding, canCalculate, calculating, scope, calculate]);
-
   const visible = outcome?.key === scope ? outcome : null;
   const result = visible?.result;
-  const hint = usageError || (!usage ? 'Đang kiểm tra hạn mức…' : !usage.configured ? 'Chưa bật HERE. Liên hệ quản trị viên để cấu hình.'
+  const hint = usageError || (!usage ? 'Bấm nút làm mới hạn mức để kiểm tra trước khi tính km.' : !usage.configured ? 'Chưa bật HERE. Liên hệ quản trị viên để cấu hình.'
     : blocked ? 'Đã chạm hạn mức HERE hoặc đang chờ lượt trở lại. Tạm dừng tính km để không vượt hạn mức.'
       : !hubId ? 'Chọn HUB đến để tính quãng đường giao.'
         : invalidCoordinates ? 'Tọa độ cần có dạng vĩ độ,kinh độ và nằm trong phạm vi hợp lệ.'
@@ -130,7 +98,7 @@ export default function DeliveryDistanceEstimate({ hubId, address, hasStreetAddr
         <span>Tọa độ điểm giao (nếu có)</span>
         <input value={coordinates} onChange={event => setCoordinateEntry({ scope: baseScope, value: event.target.value })} disabled={disabled || calculating} placeholder="vĩ độ,kinh độ · VD: 10.779971,106.700052" className="h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-800 outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50" />
       </label>
-      <p className="text-[10px] leading-relaxed text-slate-500">Địa chỉ tự tính sau khi ngừng nhập 1 giây. Dán GPS thì bấm “Tính lại km”.</p>
+      <p className="text-[10px] leading-relaxed text-slate-500">Bấm “Tính lại km” để chạy ước tính; nhập địa chỉ sẽ không tự gọi dịch vụ bản đồ.</p>
       {needsGeocoding && hasStreetAddress && <p className="break-words text-[10px] text-slate-600">Địa chỉ tính km: {address}</p>}
       <p className={clsx('text-[11px] leading-relaxed', blocked && usage?.configured || usageError || invalidCoordinates ? 'text-red-600' : 'text-slate-500')}>{hint}</p>
       {usage && (
