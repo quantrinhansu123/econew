@@ -1,3 +1,4 @@
+import { hcmRunHistory } from './hcm-run-history';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { Roles, hasRole, isManager } from '../common/roles';
@@ -40,31 +41,16 @@ export class DeliveryRunsService {
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
   }
 
-  async list(user: UserEntity, page: number) {
+  async list(user: UserEntity, page: number, filters: Record<string, unknown> = {}) {
     const hub = await this.hub(this.source.manager, user);
-    const showCosts = this.canSeeCosts(user);
-    const rows = await this.source.query(`
-      SELECT r.*, v.name AS vendor_name, n.* ${showCosts ? ', e.total_amount, e.paid_amount, to_jsonb(freight) AS freight' : ''}
-      FROM (SELECT * FROM delivery_runs WHERE hub_id = $1 AND deleted_at IS NULL ORDER BY planned_departure_at DESC, id DESC LIMIT 51 OFFSET $2) r
-      LEFT JOIN vendors v ON v.id = r.vendor_id
-      CROSS JOIN LATERAL (
-        SELECT count(DISTINCT a.waybill_id)::int AS bill_count, COALESCE(sum(a.package_count), 0)::int AS package_count,
-          count(*) FILTER (WHERE COALESCE(s.load_status::text, w.current_state::text) = 'DELIVERED')::int AS delivered_count,
-          count(*) FILTER (WHERE COALESCE(s.load_status::text, w.current_state::text) = 'RETURNED')::int AS failed_count
-        FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
-        WHERE a.run_id = r.id AND a.released_at IS NULL
-      ) n
-      ${showCosts ? `CROSS JOIN LATERAL (
-        SELECT COALESCE(sum(amount), 0) AS total_amount, COALESCE(sum(amount) FILTER (WHERE journal_entry_id IS NOT NULL), 0) AS paid_amount
-        FROM delivery_run_expenses WHERE run_id = r.id AND kind <> 'FREIGHT'
-      ) e LEFT JOIN LATERAL (
-        SELECT x.id::text, x.kind, x.amount, x.journal_entry_id::text, pr.request_code, pr.status AS proposal_status
-        FROM delivery_run_expenses x LEFT JOIN payment_requests pr ON pr.id = x.payment_request_id
-        WHERE x.run_id = r.id AND x.kind = 'FREIGHT' ORDER BY x.id LIMIT 1
-      ) freight ON true` : ''}
-      ORDER BY r.planned_departure_at DESC, r.id DESC
-    `, [hub, Math.max(0, Math.min(1000, page - 1)) * 50]);
-    return { items: rows.slice(0, 50), has_more: rows.length > 50 };
+    const costs = this.canSeeCosts(user);
+    const revenue = isManager(user.role_mask);
+    const { sql, values } = hcmRunHistory(hub, page, filters, costs, revenue);
+    const rows = await this.source.query(sql, values);
+    const first = rows[0];
+    return { items: rows.slice(0, 50), has_more: rows.length > 50, total: first?.run_count ?? 0,
+      ...(costs ? { total_payable: first?.total_payable ?? 0, total_remaining: first?.total_remaining ?? 0 } : {}),
+      ...(revenue ? { total_receivable: first?.total_receivable ?? 0 } : {}) };
   }
 
   async options(user: UserEntity) {

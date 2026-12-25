@@ -1,4 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
+
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, LessThanOrEqual, Repository, type EntityManager } from 'typeorm';
 import { CashJournalEntryEntity } from '../cash-journal-entries/cash-journal-entry.entity';
@@ -33,6 +35,11 @@ const COMPENSATION_FIELDS = [
   'overtime_hourly_rate',
   'opening_salary_debt',
 ] as const;
+
+type ApprovedTime = {
+  id: string; staff_member_id: string; payroll_month: string; work_days: string; overtime_hours: string;
+  late_minutes: number; early_leave_minutes: number; leave_days: string; created_at: Date;
+};
 
 @Injectable()
 export class StaffMemberService {
@@ -71,7 +78,55 @@ export class StaffMemberService {
     if (query.employment_status) qb.andWhere('staff.employment_status = :status', { status: query.employment_status });
     const [data, total] = await qb.getManyAndCount();
     const canViewCompensation = includeCompensation || isDirector(currentUser?.role_mask ?? 0);
-    return { data: data.map((item) => this.toResponse(item, canViewCompensation)), total, page, limit };
+    const faces: {staff_member_id:string}[] = data.length ? await this.staffRepository.query(
+      'SELECT staff_member_id FROM eco_face_status WHERE enrolled AND staff_member_id=ANY($1::bigint[])',
+      [data.map(item => item.id)]) : [];
+    const enrolled = new Set(faces.map(row => String(row.staff_member_id)));
+    return { data: data.map((item) => ({...this.toResponse(item, canViewCompensation), face_enrolled: enrolled.has(String(item.id))})), total, page, limit };
+  }
+
+  async linkFace(id: string, employee: string) {
+    if (typeof employee !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(employee))
+      throw new BadRequestException('Mã chấm công không hợp lệ');
+    return this.staffRepository.manager.transaction(async manager => {
+      const [target] = await manager.query('SELECT employee_id FROM eco_clock_links WHERE staff_member_id=$1 FOR UPDATE', [id]);
+      if (!target) throw new NotFoundException('Không tìm thấy nhân sự');
+      const [match] = await manager.query(
+        `SELECT name FROM employees WHERE employee_id=$1 AND NOT EXISTS (SELECT FROM eco_clock_links WHERE employee_id=$1)
+         AND NOT EXISTS (SELECT FROM employees WHERE employee_id=$2)
+         AND NOT EXISTS (SELECT FROM eco_face_tickets WHERE staff_member_id=$3 AND expires_at>now()) FOR UPDATE`, [employee, target.employee_id,id]);
+      if (!match) throw new ConflictException('Mã không tồn tại, đã liên kết hoặc đang cập nhật khuôn mặt.');
+      await manager.query('UPDATE eco_clock_links SET employee_id=$1,linked_at=now() WHERE staff_member_id=$2',[employee,id]);
+      return { linked: true };
+    });
+  }
+
+  async enroll(id: string, files: Express.Multer.File[], consent: string, user: UserEntity) {
+    if (consent !== 'true' || !files?.length || files.length>5 ||
+        files.some(f => !f.size || !['image/jpeg','image/png'].includes(f.mimetype)))
+      throw new BadRequestException('Cần xác nhận đồng ý và chọn từ 1 đến 5 ảnh JPG/PNG.');
+    const ticket = randomBytes(32).toString('hex');
+    const digest = createHash('sha256').update(ticket).digest('hex');
+    const result = await this.staffRepository.query(
+      `WITH purge AS (DELETE FROM eco_face_tickets WHERE expires_at<now())
+       INSERT INTO eco_face_tickets(digest, staff_member_id, actor_id)
+       SELECT $1,id,$3 FROM staff_members WHERE id=$2 AND employment_status='ACTIVE' RETURNING staff_member_id`,
+      [digest,id,user.id]);
+    if (!result.length) throw new BadRequestException('Nhân sự chưa hoạt động.');
+    const body = new FormData();
+    body.set('consent','true');
+    for (const file of files) {
+      body.append('image', new Blob([new Uint8Array(file.buffer)],{type:file.mimetype}),file.mimetype==='image/png'?'face.png':'face.jpg');
+    }
+    const base = process.env.ATTENDANCE_API_URL || 'https://chamcongeconewai.onrender.com';
+    const response = await fetch(base + '/api/eco/face', {
+      method:'POST', body, redirect:'error', headers:{'X-Eco-Ticket':ticket}, signal:AbortSignal.timeout(60000),
+    }).catch(() => {throw new BadGatewayException('Không kết nối được máy chủ chấm công.');});
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new BadRequestException(typeof error?.detail === 'string' ? error.detail : 'Không lưu được khuôn mặt.');
+    }
+    return {face_enrolled:true};
   }
 
   async findOne(id: string, currentUser?: UserEntity) {
@@ -193,14 +248,15 @@ export class StaffMemberService {
 
   async payroll(month: string) {
     const { from, to } = this.monthBounds(month);
-    const [staff, attendanceRecords, advances, adjustments, payments] = await Promise.all([
+    const [staff, attendanceRecords, advances, adjustments, payments, reviews] = await Promise.all([
       this.listStaffEmployedDuring(from, to),
       this.attendanceRepository.find({ where: { work_date: LessThanOrEqual(to) }, order: { work_date: 'ASC' } }),
       this.salaryAdvanceRepository.find({ where: { advance_date: LessThanOrEqual(to) }, order: { advance_date: 'ASC' } }),
       this.payrollAdjustmentRepository.createQueryBuilder('adjustment').where('adjustment.payroll_month <= :month', { month }).getMany(),
       this.salaryPaymentRepository.find({ where: { payroll_month: month } }),
+      this.staffRepository.query('SELECT * FROM eco_approved_reviews WHERE payroll_month <= $1 ORDER BY payroll_month', [month]) as Promise<ApprovedTime[]>,
     ]);
-    return staff.map((item) => this.calculatePayrollRow(this.toResponse(item, true), month, attendanceRecords, advances, adjustments, payments));
+    return staff.map((item) => this.calculatePayrollRow(this.toResponse(item, true), month, attendanceRecords, advances, adjustments, payments, reviews));
   }
 
   async createSalaryPayment(staffId: string, month: string, dto: CreateSalaryPaymentDto, currentUser: UserEntity) {
@@ -226,6 +282,12 @@ export class StaffMemberService {
     }
     const paymentDate = new Date().toISOString().slice(0, 10);
     return this.staffRepository.manager.transaction(async (manager) => {
+      await manager.query('SELECT staff_member_id FROM eco_clock_links WHERE staff_member_id=$1 FOR UPDATE',[staffId]);
+      const [latest] = await manager.query(
+        'SELECT max(id) AS id FROM eco_approved_reviews WHERE staff_member_id=$1 AND payroll_month <= $2',[staffId,month]);
+      if (String(latest?.id ?? '') !== String(payrollRow.attendance_revision ?? '')) {
+        throw new ConflictException('Bảng công vừa thay đổi. Tải lại bảng lương trước khi chi.');
+      }
       const journal = await manager.getRepository(CashJournalEntryEntity).save(manager.getRepository(CashJournalEntryEntity).create({
         entry_date: paymentDate,
         voucher_type: 'Chi',
@@ -656,17 +718,19 @@ export class StaffMemberService {
     return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, '0')}` };
   }
 
-  private calculatePayrollRow(staff: any, selectedMonth: string, attendance: StaffAttendanceEntity[], advances: SalaryAdvanceEntity[], adjustments: StaffPayrollAdjustmentEntity[], payments: StaffSalaryPaymentEntity[] = []) {
+  private calculatePayrollRow(staff: any, selectedMonth: string, attendance: StaffAttendanceEntity[], advances: SalaryAdvanceEntity[], adjustments: StaffPayrollAdjustmentEntity[], payments: StaffSalaryPaymentEntity[] = [], reviews: ApprovedTime[] = []) {
+    const approved = reviews.filter(r => String(r.staff_member_id) === String(staff.id));
     const staffAttendance = attendance.filter((item) => String(item.staff_member_id) === String(staff.id));
     const staffAdvances = advances.filter((item) => String(item.staff_member_id) === String(staff.id));
     const staffAdjustments = adjustments.filter((item) => String(item.staff_member_id) === String(staff.id));
-    const firstDataMonth = [staff.hire_date?.slice(0, 7), staffAttendance[0]?.work_date?.slice(0, 7), staffAdvances[0]?.advance_date?.slice(0, 7), selectedMonth].filter(Boolean).sort()[0] as string;
+    const firstDataMonth = [staff.hire_date?.slice(0, 7), approved[0]?.payroll_month, staffAttendance[0]?.work_date?.slice(0, 7), staffAdvances[0]?.advance_date?.slice(0, 7), selectedMonth].filter(Boolean).sort()[0] as string;
     let carry = -Number(staff.opening_salary_debt || 0);
     let selected: Record<string, unknown> = {};
     for (const cursor of this.monthSequence(firstDataMonth, selectedMonth)) {
       const monthAttendance = this.attendanceRecordsWithDefaults(staff, cursor, staffAttendance);
-      const attendanceWorkDays = monthAttendance.reduce((sum, item) => sum + Number(item.work_days || 0), 0);
-      const attendanceOvertimeHours = monthAttendance.reduce((sum, item) => sum + Number(item.overtime_hours || 0), 0);
+      const review = approved.find(r => r.payroll_month === cursor);
+      const attendanceWorkDays = review ? Number(review.work_days) : monthAttendance.reduce((sum, item) => sum + Number(item.work_days || 0), 0);
+      const attendanceOvertimeHours = review ? Number(review.overtime_hours) : monthAttendance.reduce((sum, item) => sum + Number(item.overtime_hours || 0), 0);
       const adjustment = staffAdjustments.find((item) => item.payroll_month === cursor);
 
       const standardDays = Math.max(
@@ -734,6 +798,11 @@ export class StaffMemberService {
           standard_work_days: String(standardDays),
           work_days: workDays,
           attendance_work_days: attendanceWorkDays,
+          attendance_revision: approved.reduce((last, r) => BigInt(r.id || 0) > BigInt(last || 0) ? r.id : last, ''),
+          attendance_source: review ? 'AI_APPROVED' : 'MANUAL',
+          attendance_review: review ? { late_minutes: review.late_minutes, early_leave_minutes: review.early_leave_minutes,
+            leave_days: Number(review.leave_days), overtime_hours: Number(review.overtime_hours), approved_at: review.created_at,
+            overridden: tiers.length > 0 || adjustment?.official_days_override != null || adjustment?.overtime_hours_override != null || adjustment?.overtime_pay_override != null } : null,
           probation_days: probationDays,
           probation_rate: probationRate,
           probation_salary: probationSalary,

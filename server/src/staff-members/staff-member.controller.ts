@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { UploadedFiles, UseInterceptors, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RequireRoles } from '../auth/decorators/require-roles.decorator';
@@ -28,6 +29,20 @@ export class StaffMemberController {
   @ApiOperation({ summary: 'List Staff Members' })
   list(@Query() query: QueryStaffMemberDto, @CurrentUser() currentUser: UserEntity) {
     return this.staffMemberService.list(query, currentUser);
+  }
+
+  @Post(':id/face')
+  @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
+  @UseInterceptors(FilesInterceptor('image', 5, { limits: { fileSize: 5 * 1024 * 1024, fields: 1, files: 5 } }))
+  enroll(@Param('id') id: string, @UploadedFiles() files: Express.Multer.File[],
+    @Body('consent') consent: string, @CurrentUser() user: UserEntity) {
+    return this.staffMemberService.enroll(id, files, consent, user);
+  }
+
+  @Post(':id/link-face')
+  @RequireRoles(Roles.MANAGER, Roles.DIRECTOR)
+  link(@Param('id') id: string, @Body('employee_id') employee: string) {
+    return this.staffMemberService.linkFace(id, employee);
   }
 
   @Get('departments/list')

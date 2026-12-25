@@ -21,6 +21,7 @@ const createQueryBuilder = () => ({
 const createStaffRepository = () => {
   const qb = createQueryBuilder();
   return {
+    query: jest.fn(async () => [{ staff_member_id: '1' }]),
     manager: {
       getRepository: jest.fn(() => ({ findOne: jest.fn(async () => ({ id: '1' })) })),
     },
@@ -76,6 +77,16 @@ describe('StaffMemberService', () => {
       {} as any,
       {} as any,
     );
+  });
+
+  it('uses approved AI days instead of adding manual hours and retains salary overrides', async () => {
+    const staff = { id: '1', hire_date: '2026-11-01', standard_work_days: 26, base_salary: '2600000', overtime_hourly_rate: 50000 };
+    const manual = [{ staff_member_id:'1', work_date:'2026-11-01', work_days:1, overtime_hours:2 }];
+    const review = { staff_member_id:'1', payroll_month:'2026-11', work_days:'3', overtime_hours:'1.5' };
+    const calculate = (changes: any[]) => (service as any).calculatePayrollRow(staff, '2026-11', manual, [], changes, [], [review]);
+    expect(calculate([])).toMatchObject({attendance_source:'AI_APPROVED',work_days:3,overtime_hours:1.5,overtime_pay:75000});
+    expect(calculate([{...review, official_days_override:0,overtime_hours_override:0}])).toMatchObject({work_days:0,overtime_hours:0});
+    expect((await service.list({})).data[0].face_enrolled).toBe(true);
   });
 
   it('lists records with paging metadata', async () => {

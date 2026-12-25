@@ -25,8 +25,8 @@ export class DeliveryRunsController {
 
   @Get()
   @RequireRoles(...read)
-  list(@CurrentUser() user: UserEntity, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) {
-    return this.runs.list(user, page);
+  list(@CurrentUser() user: UserEntity, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number, @Query() filters: Record<string, unknown>) {
+    return this.runs.list(user, page, filters);
   }
 
   @Get('open')
