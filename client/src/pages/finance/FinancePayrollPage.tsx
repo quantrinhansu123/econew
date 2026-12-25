@@ -669,6 +669,9 @@ function PayrollTable({
                     </p>
                     <p className="text-[11px] font-bold text-primary">
                       {row.employee_code}
+                      <span className="block text-[10px] text-slate-600">
+                        {row.attendance_review ? (row.attendance_review.overridden ? 'AI đã duyệt · Có điều chỉnh' : 'AI đã duyệt') : 'Công thủ công'}
+                      </span>
                     </p>
                   </div>
                   <FileSpreadsheet

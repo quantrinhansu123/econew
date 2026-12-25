@@ -6,6 +6,7 @@ export interface StaffDepartment {
 }
 
 export interface StaffRecord {
+  face_enrolled?: boolean;
   id: string | number;
   employee_code: string;
   full_name: string;

@@ -13,6 +13,13 @@ import { fromHcmDepartureInput, toHcmDepartureInput } from './delivery/hcm-runs/
 import { RowActionsMenu, RowActionsMenuItem } from '../components/ui/RowActionsMenu';
 
 interface Run {
+  run_status?: string;
+  expense_status?: string;
+  freight_status?: string;
+  proposals?: string[];
+  receivable?: number;
+  payable?: number;
+  remaining?: number;
   id: string;
   assignment_type: 'INTERNAL' | 'PARTNER';
   license_plate: string;
@@ -59,6 +66,15 @@ interface RunExpense {
 interface RunDetails extends Run { tasks: RunTask[]; expenses: RunExpense[] }
 interface PaymentTarget { run: Run; expense?: RunExpense | null }
 interface Page<T> { items: T[]; has_more: boolean }
+interface HistoryPage extends Page<Run> {
+  total: number;
+  total_receivable?: number;
+  total_payable?: number;
+  total_remaining?: number;
+}
+const statusLabels: Record<string,string> = { PLANNED:'Lập kế hoạch', LOADING:'Đang xếp xe', HANDED:'Đã bàn giao' };
+const paidLabels: Record<string,string> = { NONE:'Chưa nhập',UNPAID:'Chưa chi',PARTIAL:'Chi một phần',PAID:'Đã chi' };
+const filtersBlank = { q:'',run:'',vehicle:'',vendor:'',from:'',to:'',bill:'',status:'',expense_status:'',freight_status:'',proposal:'' };
 interface Option { id: string; label: string }
 
 const inputClass = 'h-9 w-full rounded-lg border border-border bg-white px-2.5 text-sm outline-none focus:border-primary';
@@ -66,6 +82,8 @@ const buttonClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded
 const primaryClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-bold text-white disabled:opacity-50';
 const dateTime = (date: string) => new Date(date).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' });
 const requestStatus: Record<string, string> = { PENDING_TREASURY: 'Chờ duyệt chi', PENDING_TREASURY_REVIEW: 'Chờ duyệt chi lại', APPROVED: 'Đã thanh toán', REJECTED: 'Từ chối' };
+const proposalOptions = { NONE:'Chưa đề nghị', ...requestStatus };
+const proposalLabels = (item:Run) => item.proposals?.map(status=>status==='NONE'?'Chưa đề nghị':requestStatus[status] || status).join(' · ') || '—';
 const canEditExpense = (expense: RunExpense) => !expense.journal_entry_id && (!expense.request_code || expense.proposal_status === 'REJECTED');
 
 function useRunData<T>(path: string | null, revision: number) {
@@ -94,6 +112,11 @@ export default function HcmDeliveryRunsPage() {
   const finance = Boolean(role & (16 | 32 | 64));
   const viewCosts = finance || Boolean(role & 128);
   const [revision, setRevision] = useState(0);
+  const [showReady,setShowReady] = useState(() => load && !!params.get('q') && !runId);
+  const [draft,setDraft] = useState(filtersBlank);
+  const [filters,setFilters] = useState(filtersBlank);
+  const [exporting,setExporting] = useState(false);
+  const viewRevenue = Boolean(role & (32 | 64));
   const [runPage, setRunPage] = useState(1);
   const [readyPage, setReadyPage] = useState(1);
   const [search, setSearch] = useState(params.get('q') || '');
@@ -118,10 +141,55 @@ export default function HcmDeliveryRunsPage() {
   const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
   const [categories, setCategories] = useState(defaultExpenseCategoryNames);
 
-  const history = useRunData<Page<Run>>(`/delivery-runs?page=${runPage}`, revision);
+  const query = new URLSearchParams(Object.entries(filters).filter(([,value])=>value.trim())).toString();
+  const historyPath = (page:number) => `/delivery-runs?page=${page}${query ? '&'+query : ''}`;
+  const history = useRunData<HistoryPage>(showReady ? null : historyPath(runPage), revision);
+  function applyFilters(next:typeof filters) {
+    setRunPage(1);
+    setDraft(next);
+    setFilters(next);
+  }
+  function field(key:keyof typeof filters, label:string, choices?:Record<string,string>) {
+    const props = { className:inputClass, 'aria-label':label, value:draft[key] };
+    return choices ? <select {...props} onChange={e=>applyFilters({...draft,[key]:e.target.value})}>
+      <option value="">Tất cả</option>
+      {Object.entries(choices).map(([value,text])=><option key={value} value={value}>{text}</option>)}
+    </select> : <input {...props} type={key==='from'||key==='to'?'date':'search'} placeholder={label}
+      onChange={e=>setDraft({...draft,[key]:e.target.value})} />;
+  }
+  async function exportHistory() {
+    setExporting(true);
+    setActionError('');
+    try {
+      const rows:Run[]=[];
+      for(let page=1; ;page++) {
+        const result=await apiRequest<HistoryPage>(historyPath(page));
+        rows.push(...result.items);
+        if(!result.has_more)break;
+        if(!result.items.length || rows.length>result.total) throw new Error('Danh sách đã thay đổi, hãy tải lại.');
+      }
+      if(!rows.length) throw new Error('Không có chuyến để xuất.');
+      if(new Set(rows.map(r=>r.id)).size!==rows.length) throw new Error('Danh sách đã thay đổi, hãy tải lại.');
+      const XLSX=await import('xlsx');
+      const sheet=XLSX.utils.json_to_sheet(rows.map(item=>({
+        'Chuyến':'HCM #'+item.id, 'Biển số':item.license_plate,'Tài xế':item.driver_name,
+        'NCC':item.assignment_type==='INTERNAL'?'Nội bộ':item.vendor_name,'Khởi hành dự kiến':dateTime(item.planned_departure_at),
+        'Đơn':item.bill_count,'Kiện':item.package_count,'Trạng thái':statusLabels[item.run_status || ''],
+        ...(viewRevenue?{'Phải thu':Number(item.receivable)}:{}),
+        ...(viewCosts?{'Chi phí':Number(item.total_amount),'Đã chi phí':Number(item.paid_amount),
+          'Thanh toán chi phí':paidLabels[item.expense_status || ''],'Cước chuyến':Number(item.freight?.amount??0),
+          'Thanh toán cước':paidLabels[item.freight_status || ''],'Đề nghị':proposalLabels(item),
+          'Phải trả':Number(item.payable),'Còn phải trả':Number(item.remaining)}:{}),
+      })));
+      const book=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book,sheet,'Chuyến giao HCM');
+      XLSX.writeFile(book,'chuyen-giao-hcm.xlsx');
+    } catch(e) {setActionError(e instanceof Error?e.message:'Không xuất được Excel.');}
+    finally {setExporting(false);}
+  }
   const open = useRunData<Pick<Run, 'id' | 'license_plate' | 'driver_name'>[]>(load ? '/delivery-runs/open' : null, revision);
   const selected = useRunData<RunDetails>(runId ? `/delivery-runs/${encodeURIComponent(runId)}` : null, revision);
-  const ready = useRunData<Page<RunTask>>(load ? `/delivery-runs/ready?page=${readyPage}&q=${encodeURIComponent(submittedSearch)}&status=${readyStatus}` : null, revision);
+  const ready = useRunData<Page<RunTask>>(load && showReady ? `/delivery-runs/ready?page=${readyPage}&q=${encodeURIComponent(submittedSearch)}&status=${readyStatus}` : null, revision);
   const options = useRunData<RunOptions>(creating || (manage && editingRun) ? '/delivery-runs/options' : null, 0);
   const run = selected.data?.id === runId ? selected.data : undefined;
   const openRuns = open.data || [];
@@ -136,6 +204,7 @@ export default function HcmDeliveryRunsPage() {
   }, [finance]);
 
   function selectRun(id: string, replace = false) {
+    setShowReady(false);
     setLoadedSelection([]);
     setLoadedCounts({});
     setTargetRun(id);
@@ -191,6 +260,7 @@ export default function HcmDeliveryRunsPage() {
         updateReadySelection(taskKeys.map((task_key) => ({ task_key, waybill_code: '' })), false);
         setReadyCounts((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !taskKeys.includes(key))));
         setCreating(false);
+        setShowReady(false);
         if (runId !== id) selectRun(id);
       }
     },
@@ -229,8 +299,8 @@ export default function HcmDeliveryRunsPage() {
   }
 
   function showReadyTasks() {
-    readySection.current?.scrollIntoView({ block: 'start' });
-    readySection.current?.querySelector('input')?.focus({ preventScroll: true });
+    setShowReady(true);
+    requestAnimationFrame(()=>readySection.current?.querySelector('input')?.focus({ preventScroll:true }));
   }
 
   function releaseTasks(keys: string[]) {
@@ -255,11 +325,16 @@ export default function HcmDeliveryRunsPage() {
     <header className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-white p-4">
       <div><h1 className="text-lg font-black">Chuyến giao HCM</h1><Link to="/nhiem-vu-giao-hang" className="text-sm font-semibold text-primary">Nhiệm vụ giao hàng</Link></div>
       <div className="flex gap-2">
-        {load && <button className={buttonClass} onClick={showReadyTasks}>Chọn thêm đơn</button>}
+        {load && creating && !showReady && <button className={buttonClass} onClick={showReadyTasks}>Chọn thêm đơn</button>}
         <button className={buttonClass} onClick={() => setRevision((current) => current + 1)} aria-label="Tải lại"><RefreshCw size={15} /></button>
         {manage && <button className={primaryClass} disabled={busy} onClick={() => setCreating((open) => !open)}>{creating ? <X size={15} /> : <Plus size={15} />} {creating ? 'Đóng form' : 'Tạo chuyến'}</button>}
       </div>
     </header>
+    {load && <nav aria-label="Điều phối HCM" className="flex gap-2 border-b border-border bg-white px-3">
+      {['Chuyến giao HCM','Đơn xếp xe'].map((label,i)=><button key={label} type="button"
+        aria-pressed={showReady===!!i} className={`border-b-2 px-3 py-3 text-sm font-bold ${showReady===!!i?'border-primary text-primary':'border-transparent text-muted-foreground'}`}
+        onClick={()=>setShowReady(!!i)}>{label}{i===1 && readySelection.length ? ' ('+readySelection.length+')' : ''}</button>)}
+    </nav>}
     {actionError && !paymentTarget && <p role="alert" className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"><AlertTriangle size={16} />{actionError}</p>}
     {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
     {creating && <section ref={createSection} className="rounded-2xl border bg-white p-4">
@@ -270,22 +345,49 @@ export default function HcmDeliveryRunsPage() {
         setSelectedTasks({});
         setReadyCounts({});
         setCreating(false);
-        setRunPage(1);
+        applyFilters(filtersBlank);
         selectRun(created.id, true);
       }, 'Đã tạo chuyến giao HCM.')} />}
     </section>}
-    <section className="overflow-hidden rounded-2xl border border-border bg-white">
-      <h2 className="border-b px-4 py-3 text-sm font-black">Tất cả chuyến xe HCM</h2>
+    {!showReady && <form className="overflow-hidden rounded-2xl border border-border bg-white"
+      onKeyDown={e=>{ if(e.key==='Enter' && e.target instanceof HTMLInputElement){e.preventDefault(); applyFilters(draft);} }}
+      onSubmit={e=>{e.preventDefault();applyFilters(draft);}}>
+      <div className="flex flex-wrap items-end gap-2 border-b border-border p-3 text-xs font-semibold">
+        <label className="min-w-48 flex-1">Tìm chuyến{field('q','Mã bill, chuyến, biển số, tài xế')}</label>
+        <label>Từ ngày{field('from','Từ ngày khởi hành')}</label>
+        <label>Đến ngày{field('to','Đến ngày khởi hành')}</label>
+        <button type="submit" className={primaryClass}>Lọc</button>
+        <button type="button" className={buttonClass} onClick={()=>applyFilters(filtersBlank)}>Xóa lọc</button>
+        <button type="button" className={buttonClass} disabled={exporting || !history.data?.items.length}
+          onClick={()=>void exportHistory()}>{exporting?'Đang xuất…':'Xuất Excel'}</button>
+      </div>
+      {history.data && <div className="flex flex-wrap gap-x-6 gap-y-2 bg-muted/30 px-4 py-3 text-sm tabular-nums">
+        <strong>{history.data.total} chuyến</strong>
+        {viewRevenue && <span title="Cước vận đơn phân bổ theo số kiện từng chuyến, không cộng tiền thu hộ COD.">Phải thu cước <strong className="text-emerald-700">{formatMoney(history.data.total_receivable??0)}</strong></span>}
+        {viewCosts && <><span title="Cước chuyến và các chi phí phát sinh, gồm cả khoản đã thanh toán.">Phải trả <strong>{formatMoney(history.data.total_payable??0)}</strong></span>
+          <span>Còn phải trả <strong className="text-amber-800">{formatMoney(history.data.total_remaining??0)}</strong></span></>}
+      </div>}
       <LoadingNote state={history} />
       {history.data && <><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm">
-        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế', 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
+        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế','NCC', 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewRevenue ? ['Phải thu cước'] : []), ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước','Đề nghị thanh toán'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
+        <tr className="[&>th]:min-w-32 [&>th]:px-2 [&>th]:pb-2">
+          <th>{field('run','Mã chuyến')}</th><th className="!min-w-48">{field('vehicle','Biển số, tài xế')}</th>
+          <th>{field('vendor','Tên NCC')}</th><th/>
+          <th>{field('bill','Mã bill')}</th><th>{field('status','Trạng thái chuyến',statusLabels)}</th>
+          {viewRevenue && <th/>}
+          {viewCosts && <><th>{field('expense_status','Thanh toán chi phí',paidLabels)}</th><th/>
+            <th>{field('freight_status','Thanh toán cước',{NONE:'Chưa nhập',UNPAID:'Chưa chi',PAID:'Đã chi'})}</th>
+            <th>{field('proposal','Đề nghị thanh toán',proposalOptions)}</th></>}
+          {director && <th/>}
+        </tr></thead>
         <tbody className="divide-y">{history.data.items.map((item) => <tr key={item.id} className={runId === item.id ? 'bg-primary/5' : undefined}>
-          <td className="px-3 py-2"><button onClick={() => selectRun(item.id)} className="font-black text-primary underline">HCM #{item.id}</button></td>
-          <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}<span className="block text-xs font-normal text-muted-foreground">{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
+          <td className="px-3 py-2"><button type="button" onClick={() => selectRun(item.id)} className="font-black text-primary underline">HCM #{item.id}</button></td>
+          <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}</td><td className="px-3 py-2"><span>{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
           <td className="px-3 py-2">{dateTime(item.planned_departure_at)}</td><td className="px-3 py-2">{item.bill_count} · {item.package_count}</td>
           <td className="px-3 py-2">{item.departed_at ? 'Đã bàn giao' : item.loading_started_at ? 'Đang xếp xe' : 'Lập kế hoạch'}
             {item.departed_at && <span className="block text-xs text-muted-foreground">Thành công {item.delivered_count ?? 0} · Không thành công {item.failed_count ?? 0}</span>}
           </td>
+          {viewRevenue && <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatMoney(item.receivable??0)}</td>}
           {viewCosts && <>
             <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatMoney(item.total_amount ?? 0)} · {formatMoney(item.paid_amount ?? 0)}</td>
             <td className="px-3 py-2 tabular-nums whitespace-nowrap">{item.freight ? formatMoney(item.freight.amount) : '—'}</td>
@@ -295,6 +397,7 @@ export default function HcmDeliveryRunsPage() {
                   {finance && <button type="button" className={buttonClass} disabled={busy} onClick={() => openPayment({ run: item })}>Nhập cước và đề nghị</button>}
                 </div>}
             </td>
+            <td className="px-3 py-2">{proposalLabels(item)}</td>
           </>}
           {director && <td className="px-3 py-2"><button type="button" className={`${buttonClass} text-red-700`} aria-label={`Xóa chuyến HCM #${item.id}`}
             title="Xóa chuyến" disabled={busy} onClick={() => deleteRun(item)}><Trash2 size={15} /></button></td>}
@@ -302,8 +405,8 @@ export default function HcmDeliveryRunsPage() {
       </table></div>
       {!history.data.items.length && <p className="p-4 text-sm text-muted-foreground">Chưa có chuyến giao HCM.</p>}
       <Pager page={runPage} more={history.data.has_more} change={setRunPage} /></>}
-    </section>
-    {runId && <section className="space-y-3 rounded-2xl border border-border bg-white p-4">
+    </form>}
+    {!showReady && runId && <section className="space-y-3 rounded-2xl border border-border bg-white p-4">
       <LoadingNote state={selected} />
       {run && <>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -359,7 +462,7 @@ export default function HcmDeliveryRunsPage() {
         </div>}
       </>}
     </section>}
-    {load && <section ref={readySection} className="space-y-3 rounded-2xl border border-border bg-white p-4">
+    {load && showReady && <section ref={readySection} className="space-y-3 rounded-2xl border border-border bg-white p-4">
       <div className="flex flex-wrap items-center gap-2"><h2 className="mr-auto font-black">Đơn xếp xe</h2>
         <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSubmittedSearch(search); setReadyPage(1); }}>
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Mã bill, người nhận, SĐT" aria-label="Tìm vận đơn chờ xếp xe" className={inputClass} /><button className={buttonClass}>Tìm</button>
@@ -477,7 +580,7 @@ function LoadingNote({ state }: { state: { error?: string; loading?: boolean } }
 }
 
 function Pager({ page, more, change }: { page: number; more: boolean; change: (page: number) => void }) {
-  return <div className="flex items-center justify-end gap-2 px-3 py-2 text-sm"><button className={buttonClass} disabled={page === 1} onClick={() => change(page - 1)}>Trang trước</button><span>Trang {page}</span><button className={buttonClass} disabled={!more} onClick={() => change(page + 1)}>Trang sau</button></div>;
+  return <div className="flex items-center justify-end gap-2 px-3 py-2 text-sm"><button type="button" className={buttonClass} disabled={page === 1} onClick={() => change(page - 1)}>Trang trước</button><span>Trang {page}</span><button type="button" className={buttonClass} disabled={!more} onClick={() => change(page + 1)}>Trang sau</button></div>;
 }
 
 function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, busy, quantities, onQuantity, onSaveQuantity, canActOnTask }: {

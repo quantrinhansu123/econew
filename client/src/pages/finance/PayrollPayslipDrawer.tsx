@@ -36,6 +36,8 @@ export interface PayrollRow extends StaffRecord {
   month: string;
   work_days: number;
   attendance_work_days?: number;
+  attendance_source?: 'AI_APPROVED' | 'MANUAL';
+  attendance_review?: { late_minutes:number; early_leave_minutes:number; leave_days:number; overtime_hours:number; overridden:boolean } | null;
   probation_days?: number;
   probation_rate?: number;
   probation_salary?: number;
@@ -369,7 +371,8 @@ export default function PayrollPayslipDrawer({
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-primary/30 bg-blue-50 px-3 text-xs font-bold text-primary"
             >
               <Clock3 size={14} />
-              Xem bảng chấm công ({Number(row.attendance_work_days ?? row.work_days).toLocaleString("vi-VN")} công)
+              {row.attendance_review && <span className="block text-left">AI đã duyệt · {row.attendance_work_days} công · Tăng ca {row.attendance_review.overtime_hours} giờ · Muộn {row.attendance_review.late_minutes} phút · Sớm {row.attendance_review.early_leave_minutes} phút · Phép {row.attendance_review.leave_days} ngày</span>}
+              Xem bảng chấm công thủ công ({Number(row.attendance_work_days ?? row.work_days).toLocaleString("vi-VN")} công)
             </button>
             <button
               type="button"

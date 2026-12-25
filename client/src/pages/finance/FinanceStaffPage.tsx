@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { StaffFaceInput, type FaceInput, emptyFace } from "./StaffFaceInput";
 import { createPortal } from "react-dom";
 import { ApiError, apiRequest } from "../../lib/api";
 import { getStoredAuthUser } from "../../lib/authUser";
@@ -102,6 +103,7 @@ export default function FinanceStaffPage() {
   const [error, setError] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [departmentOpen, setDepartmentOpen] = useState(false);
+  const [face,setFace] = useState<FaceInput>(emptyFace);
   const [editing, setEditing] = useState<StaffRecord | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
 
@@ -155,6 +157,7 @@ export default function FinanceStaffPage() {
   }, [keyword, rows]);
 
   const openCreate = () => {
+    setFace(emptyFace);
     setEditing(null);
     setForm({
       ...emptyForm(),
@@ -167,6 +170,7 @@ export default function FinanceStaffPage() {
   };
 
   const openEdit = (row: StaffRecord) => {
+    setFace(emptyFace);
     setEditing(row);
     setForm({
       employee_code: row.employee_code || "",
@@ -200,6 +204,9 @@ export default function FinanceStaffPage() {
   };
 
   const submit = async () => {
+    if (face.files.length && !face.consent) return setError("Cần xác nhận nhân viên đồng ý sử dụng ảnh.");
+    if (face.files.length && form.employment_status !== "ACTIVE") return setError("Chỉ đăng ký ảnh cho nhân sự đang làm việc.");
+    if (face.code.trim() && !window.confirm(`Gắn toàn bộ lịch sử chấm công và khuôn mặt mã ${face.code.trim()} cho ${form.employee_code} · ${form.full_name}? Hãy kiểm tra đúng người trước khi xác nhận.`)) return;
     if (
       !form.employee_code.trim() ||
       !form.full_name.trim() ||
@@ -240,13 +247,31 @@ export default function FinanceStaffPage() {
           opening_salary_debt: parseAmountInput(form.opening_salary_debt),
         });
       }
-      await apiRequest(
+      const saved = await apiRequest<StaffRecord>(
         editing ? `/staff-members/${editing.id}` : "/staff-members",
         {
           method: editing ? "PATCH" : "POST",
           body,
         },
       );
+      if (face.files.length || face.code.trim()) {
+        try {
+          if (face.code.trim()) {
+            await apiRequest(`/staff-members/${saved.id}/link-face`,{method:"POST",body:{employee_id:face.code.trim()}});
+          } else {
+            const data = new FormData();
+            data.set("consent","true");
+            face.files.forEach(file => data.append("image",file));
+            await apiRequest(`/staff-members/${saved.id}/face`,{method:"POST",body:data});
+          }
+        } catch (error) {
+          setEditing(saved);
+          await load();
+          setError("Đã lưu hồ sơ. " + message(error,"Chưa lưu được khuôn mặt. Vui lòng thử lại."));
+          return;
+        }
+      }
+      setFace(emptyFace);
       setFormOpen(false);
       await load();
     } catch (requestError) {
@@ -348,6 +373,9 @@ export default function FinanceStaffPage() {
                   >
                     <td className="px-3 py-3 font-black text-primary">
                       {row.employee_code}
+                      <span className={`block whitespace-nowrap text-xs font-medium ${row.face_enrolled ? "text-emerald-700":"text-slate-500"}`}>
+                        {row.face_enrolled ? "Đã có khuôn mặt" : "Chưa có khuôn mặt"}
+                      </span>
                     </td>
                     <td className="px-3 py-3">
                       <p className="font-extrabold">{row.full_name}</p>
@@ -431,6 +459,9 @@ export default function FinanceStaffPage() {
         <StaffDialog
           form={form}
           editing={Boolean(editing)}
+          face={face}
+          enrolled={!!editing?.face_enrolled}
+          setFace={setFace}
           canViewCompensation={canViewCompensation}
           departments={departments.filter((item) => item.is_active)}
           hubs={hubs}
@@ -438,7 +469,7 @@ export default function FinanceStaffPage() {
           saving={saving}
           error={error}
           onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
-          onClose={() => setFormOpen(false)}
+          onClose={() => {if (!saving) { setFormOpen(false); setFace(emptyFace); }}}
           onSubmit={() => void submit()}
         />
       )}
@@ -458,6 +489,7 @@ export default function FinanceStaffPage() {
 }
 
 function StaffDialog({
+  face, setFace, enrolled,
   form,
   departments,
   hubs,
@@ -470,6 +502,7 @@ function StaffDialog({
   editing,
   canViewCompensation,
 }: {
+  face: FaceInput; setFace:(value:FaceInput)=>void; enrolled:boolean;
   form: FormState;
   departments: StaffDepartment[];
   hubs: Reference[];
@@ -731,6 +764,8 @@ function StaffDialog({
               </Field>
             </>
           )}
+          <StaffFaceInput value={face} onChange={setFace} disabled={saving} enrolled={enrolled}
+            canLink={!enrolled && !!((getStoredAuthUser()?.role_mask ?? 0) & 96)} />
           <Field label="Ghi chú" className="sm:col-span-2 lg:col-span-3">
             <textarea
               value={form.note}
