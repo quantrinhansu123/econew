@@ -101,6 +101,7 @@ export default function FinanceStaffPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [departmentOpen, setDepartmentOpen] = useState(false);
   const [face,setFace] = useState<FaceInput>(emptyFace);
@@ -127,7 +128,9 @@ export default function FinanceStaffPage() {
         ]);
       setRows(staffResponse.data || staffResponse.items || []);
       setDepartments(departmentResponse);
-      setHubs(rowsFrom(hubResponse));
+      setHubs(rowsFrom(hubResponse).filter((hub) =>
+        ["HAN", "HN", "HCM"].includes(hub.code?.trim().toUpperCase() ?? ""),
+      ));
       setUsers(rowsFrom(userResponse));
     } catch (requestError) {
       setError(message(requestError, "Không tải được danh sách nhân sự."));
@@ -157,6 +160,7 @@ export default function FinanceStaffPage() {
   }, [keyword, rows]);
 
   const openCreate = () => {
+    setSavedNotice("");
     setFace(emptyFace);
     setEditing(null);
     setForm({
@@ -170,6 +174,7 @@ export default function FinanceStaffPage() {
   };
 
   const openEdit = (row: StaffRecord) => {
+    setSavedNotice("");
     setFace(emptyFace);
     setEditing(row);
     setForm({
@@ -204,24 +209,26 @@ export default function FinanceStaffPage() {
   };
 
   const submit = async () => {
+    if (saving) return;
     if (face.files.length && !face.consent) return setError("Cần xác nhận nhân viên đồng ý sử dụng ảnh.");
     if (face.files.length && form.employment_status !== "ACTIVE") return setError("Chỉ đăng ký ảnh cho nhân sự đang làm việc.");
-    if (face.code.trim() && !window.confirm(`Gắn toàn bộ lịch sử chấm công và khuôn mặt mã ${face.code.trim()} cho ${form.employee_code} · ${form.full_name}? Hãy kiểm tra đúng người trước khi xác nhận.`)) return;
     if (
-      !form.employee_code.trim() ||
+      !form.hub_id ||
       !form.full_name.trim() ||
       !form.department_id ||
       !form.position.trim() ||
       !form.phone.trim()
     ) {
-      setError("Nhập mã nhân sự, họ tên, bộ phận, chức danh và số điện thoại.");
+      setError("Chọn bưu cục, bộ phận và nhập họ tên, chức danh, số điện thoại.");
       return;
     }
+    if (editing && form.hub_id !== String(editing.hub_id ?? editing.hub?.id ?? "") &&
+        !window.confirm(`Chuyển bưu cục sẽ cấp mã mới cho ${form.full_name}. Lịch sử công và lương được giữ nguyên. Tiếp tục?`)) return;
+    if (face.code.trim() && !window.confirm(`Gắn lịch sử chấm công và khuôn mặt mã ${face.code.trim()} cho ${form.full_name}? Hãy kiểm tra đúng người trước khi xác nhận.`)) return;
     setSaving(true);
     setError("");
     try {
       const body: Record<string, unknown> = {
-        employee_code: form.employee_code.trim(),
         full_name: form.full_name.trim(),
         department_id: form.department_id,
         position: form.position.trim(),
@@ -266,11 +273,13 @@ export default function FinanceStaffPage() {
           }
         } catch (error) {
           setEditing(saved);
+          setForm((prev) => ({ ...prev, employee_code: saved.employee_code }));
           await load();
           setError("Đã lưu hồ sơ. " + message(error,"Chưa lưu được khuôn mặt. Vui lòng thử lại."));
           return;
         }
       }
+      setSavedNotice(`Đã lưu ${saved.full_name} · Mã nhân sự ${saved.employee_code}`);
       setFace(emptyFace);
       setFormOpen(false);
       await load();
@@ -328,6 +337,11 @@ export default function FinanceStaffPage() {
           className="min-w-0 flex-1 text-sm outline-none"
         />
       </div>
+      {savedNotice && !formOpen && !error && (
+        <p role="status" className="text-sm font-semibold text-emerald-700">
+          {savedNotice}
+        </p>
+      )}
       {error && !formOpen && !departmentOpen && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">
           <AlertTriangle className="mr-2 inline" size={15} />
@@ -458,7 +472,7 @@ export default function FinanceStaffPage() {
       {formOpen && (
         <StaffDialog
           form={form}
-          editing={Boolean(editing)}
+          editing={editing}
           face={face}
           enrolled={!!editing?.face_enrolled}
           setFace={setFace}
@@ -488,6 +502,40 @@ export default function FinanceStaffPage() {
   );
 }
 
+function StaffCodeField({ hubId, currentCode }: { hubId: string; currentCode: string }) {
+  const [preview, setPreview] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!hubId || currentCode) return;
+    const controller = new AbortController();
+    void apiRequest<{ employee_code: string }>(
+      `/staff-members/next-code?hub_id=${encodeURIComponent(hubId)}`,
+      { signal: controller.signal },
+    ).then((value) => {
+      if (!controller.signal.aborted) setPreview(value.employee_code);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [hubId, currentCode]);
+
+  return (
+    <Field label={currentCode ? "Mã nhân sự" : "Mã nhân sự dự kiến"}>
+      <input
+        readOnly
+        value={currentCode || preview}
+        className="mt-1 h-10 w-full rounded-lg border border-border bg-slate-50 px-3 text-sm font-bold text-primary"
+        placeholder={!hubId ? "Chọn bưu cục" : failed ? "Tự cấp khi lưu" : "Đang lấy mã…"}
+      />
+      {!currentCode && (
+        <span aria-live="polite" className="mt-1 block text-xs font-normal text-muted-foreground">
+          {failed ? "Chưa xem được mã dự kiến. Mã sẽ được cấp khi lưu." : "Hệ thống cấp mã chính thức khi lưu."}
+        </span>
+      )}
+    </Field>
+  );
+}
+
 function StaffDialog({
   face, setFace, enrolled,
   form,
@@ -509,7 +557,7 @@ function StaffDialog({
   users: Reference[];
   saving: boolean;
   error: string;
-  editing: boolean;
+  editing: StaffRecord | null;
   canViewCompensation: boolean;
   onChange: (patch: Partial<FormState>) => void;
   onClose: () => void;
@@ -544,16 +592,29 @@ function StaffDialog({
           </button>
         </div>
         <div className="grid flex-1 gap-3 overflow-y-auto p-5 sm:grid-cols-2 lg:grid-cols-3">
-          <Field label="Mã nhân sự *">
-            <input
-              value={form.employee_code}
-              onChange={(event) =>
-                onChange({ employee_code: event.target.value.toUpperCase() })
-              }
+          <Field label="Bưu cục *">
+            <select
+              value={form.hub_id}
+              required
+              disabled={saving}
+              onChange={(event) => onChange({ hub_id: event.target.value })}
               className={input}
-            />
+            >
+              <option value="">Chọn bưu cục</option>
+              {hubs.map((item) => (
+                <option key={item.id} value={String(item.id)}>
+                  {[item.code === "HAN" ? "HN" : item.code, item.name].filter(Boolean).join(" · ")}
+                </option>
+              ))}
+            </select>
           </Field>
-          <Field label="Họ và tên *" className="lg:col-span-2">
+          <StaffCodeField
+            key={form.hub_id}
+            hubId={form.hub_id}
+            currentCode={editing && String(editing.hub_id ?? editing.hub?.id) === form.hub_id
+              ? form.employee_code : ""}
+          />
+          <Field label="Họ và tên *">
             <input
               value={form.full_name}
               onChange={(event) => onChange({ full_name: event.target.value })}
@@ -631,20 +692,6 @@ function StaffDialog({
               }
               className={input}
             />
-          </Field>
-          <Field label="Bưu cục">
-            <select
-              value={form.hub_id}
-              onChange={(event) => onChange({ hub_id: event.target.value })}
-              className={input}
-            >
-              <option value="">Không gán</option>
-              {hubs.map((item) => (
-                <option key={item.id} value={String(item.id)}>
-                  {[item.code, item.name].filter(Boolean).join(" · ")}
-                </option>
-              ))}
-            </select>
           </Field>
           <Field label="Tài khoản đăng nhập (nếu có)">
             <select
@@ -792,7 +839,7 @@ function StaffDialog({
           <button
             type="button"
             onClick={onSubmit}
-            disabled={saving}
+            disabled={saving || !form.hub_id}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-white disabled:opacity-60"
           >
             {saving && <Loader2 size={15} className="animate-spin" />}Lưu hồ sơ

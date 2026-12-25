@@ -2,7 +2,7 @@
 
 ## Vận hành
 
-1. Trong Tài chính → Nhân sự, lưu hồ sơ với mã duy nhất. Nhân viên không cần tài khoản đăng nhập ECO. Danh bạ AI cập nhật sau chu kỳ làm mới. Mã chấm công gốc giữ nguyên nếu đổi mã nhân sự.
+1. Trong Tài chính → Nhân sự, chọn bưu cục để xem mã dự kiến. Khi lưu, hệ thống cấp số tiếp theo của Hà Nội (HN001…) hoặc TP.HCM (HCM001…). Nếu có người lưu trước, xem mã chính thức ở thông báo sau khi lưu. Nghỉ việc và đi làm lại vẫn giữ mã. Chuyển bưu cục cần xác nhận cấp mã mới, vẫn giữ lịch sử công và lương. Nhân viên không cần tài khoản đăng nhập ECO. Danh bạ AI cập nhật sau chu kỳ làm mới.
 2. Nếu đã có lịch sử AI, quản lý đối chiếu đúng người và nhập mã chấm công cũ trước khi đăng ký ảnh. Mỗi hồ sơ chỉ liên kết một lần. Không dùng tên để nối dữ liệu.
 3. Khi nhân viên đồng ý, chụp hoặc chọn 1–5 ảnh JPG/PNG rõ mặt. Ảnh lỗi có thể thử lại trên hồ sơ vừa lưu. Ngừng làm việc chặn ghi công, giữ lịch sử.
 4. Tại mỗi bưu cục, quản trị viên vào Danh sách nhân sự → Quản lý trạm chấm công → Đăng ký máy này rồi đăng xuất quản trị. Trình duyệt lưu mã riêng của trạm. Thu hồi máy cũ trước khi chuyển máy. Chế độ trạm riêng cần tắt FACE_PUBLIC_KIOSK. Mã trạm dùng chung đã cấp trước đây vẫn cần được thay nếu đã chia sẻ.
@@ -13,5 +13,7 @@
 ## Triển khai
 
 ECO và AI dùng chung PostgreSQL. Chạy migration 1845000000000 trên dự án đã có bảng employees và attendance của AI trước khi cập nhật dịch vụ AI. Chờ PostgREST nhận schema mới. Kiểm tra quyền service_role với eco_clock_directory, eco_latest_reviews và eco_clock_devices. Không đưa khóa Supabase hoặc mã quản trị vào frontend.
+
+Trước khi cập nhật API cấp mã, chạy migration 1846000000000 trong giao dịch sau khi kiểm tra mọi hồ sơ có bưu cục HAN, HN hoặc HCM. Hồ sơ cũ được đánh số riêng từng bưu cục theo created_at rồi id, gồm cả người đã nghỉ. Tra mã cũ và mới trong staff_code_history theo staff_member_id. Giữ nguyên mã định danh nội bộ của hồ sơ đã liên kết khuôn mặt.
 
 API ECO sử dụng ATTENDANCE_API_URL cho yêu cầu đăng ký ảnh. Mỗi phiếu đăng ký chỉ được dùng một lần trong hai phút. Máy trạm lưu mã riêng, cơ sở dữ liệu chỉ lưu giá trị băm. Khi cần quay lại bản cũ, triển khai lại mã ứng dụng trước. Giữ bảng lịch sử, liên kết và bản duyệt để đối chiếu.
