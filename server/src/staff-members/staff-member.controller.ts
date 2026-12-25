@@ -31,6 +31,13 @@ export class StaffMemberController {
     return this.staffMemberService.list(query, currentUser);
   }
 
+  @Get('next-code')
+  @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
+  @ApiOperation({ summary: 'Preview the next staff code without reserving it' })
+  nextCode(@Query('hub_id') hubId: string) {
+    return this.staffMemberService.nextCode(hubId);
+  }
+
   @Post(':id/face')
   @RequireRoles(Roles.ACCOUNTANT, Roles.MANAGER, Roles.DIRECTOR)
   @UseInterceptors(FilesInterceptor('image', 5, { limits: { fileSize: 5 * 1024 * 1024, fields: 1, files: 5 } }))

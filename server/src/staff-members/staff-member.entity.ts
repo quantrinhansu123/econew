@@ -8,7 +8,7 @@ export class StaffMemberEntity {
   @PrimaryGeneratedColumn('increment', { type: 'bigint' })
   id: string;
 
-  @Column({ type: 'varchar', length: 32 })
+  @Column({ type: 'varchar', length: 32, insert: false, update: false })
   employee_code: string;
 
   @Column({ type: 'varchar' })

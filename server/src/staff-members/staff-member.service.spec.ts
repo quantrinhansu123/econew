@@ -21,15 +21,17 @@ const createQueryBuilder = () => ({
 const createStaffRepository = () => {
   const qb = createQueryBuilder();
   return {
-    query: jest.fn(async () => [{ staff_member_id: '1' }]),
+    query: jest.fn(async () => [{ staff_member_id: '1', employee_code: 'HN023' }]),
+    findOneByOrFail: jest.fn(async () => ({ id: '1', employee_code: 'HN023', password_hash: null })),
     manager: {
-      getRepository: jest.fn(() => ({ findOne: jest.fn(async () => ({ id: '1' })) })),
+      getRepository: jest.fn(() => ({ findOne: jest.fn(async () => ({ id: '1', code: 'HAN' })) })),
     },
     create: jest.fn((payload) => payload),
     save: jest.fn(async (payload) => ({ id: '1', ...payload })),
     findOne: jest.fn(async ({ where }: any) => (where.id === 'missing' ? null : {
       id: where.id,
-      employee_code: 'NV001',
+      employee_code: 'HCM001',
+      hub_id: '2',
       full_name: 'Sample',
       phone: '0900000000',
       department_id: '10',
@@ -103,7 +105,7 @@ describe('StaffMemberService', () => {
 
   it('creates an employee without a login account', async () => {
     const result = await service.create({
-      employee_code: 'nv001',
+      hub_id: '1',
       full_name: 'Nguyen A',
       department_id: '10',
       position: 'Nhan vien',
@@ -113,11 +115,30 @@ describe('StaffMemberService', () => {
 
     expect(departmentRepository.findOne).toHaveBeenCalledWith({ where: { id: '10', is_active: true } });
     expect(staffRepository.create).toHaveBeenCalledWith(expect.objectContaining({
-      employee_code: 'NV001',
       department: 'Kho',
       password_hash: null,
     }));
     expect(result).not.toHaveProperty('password_hash');
+    expect(result.employee_code).toBe('HN023');
+    expect(staffRepository.create.mock.calls[0][0]).not.toHaveProperty('employee_code');
+  });
+
+  it('previews without taking a number and rejects invalid hubs', async () => {
+    await expect(service.nextCode('1')).resolves.toEqual({ employee_code: 'HN023' });
+    expect(staffRepository.query).toHaveBeenCalledWith(expect.stringContaining('last_number + 1'), ['1']);
+    expect(staffRepository.save).not.toHaveBeenCalled();
+    await expect(service.nextCode('')).rejects.toThrow('bưu cục');
+    staffRepository.query.mockResolvedValueOnce([]);
+    await expect(service.nextCode('3')).rejects.toThrow('bưu cục');
+    await expect(service.update('1', { hub_id: null } as any, { role_mask: 16 } as any)).rejects.toThrow('bưu cục');
+  });
+
+  it('ignores manual codes and reloads the generated code after a transfer', async () => {
+    const user = { role_mask: 16 } as any;
+    const edited = await service.update('1', { employee_code: 'MANUAL', hub_id: '2' }, user);
+    expect(edited.employee_code).toBe('HCM001');
+    const transferred = await service.update('1', { hub_id: '1' }, user);
+    expect(transferred.employee_code).toBe('HN023');
   });
 
   it('updates, finds, and deactivates an employee', async () => {

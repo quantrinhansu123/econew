@@ -2,10 +2,11 @@ import { Transform, Type } from 'class-transformer';
 import { IsDateString, IsEmail, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
 export class CreateStaffMemberDto {
+  // Older clients can still send this field. PostgreSQL owns the assigned value.
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(32)
-  employee_code: string;
+  employee_code?: string;
 
   @IsString()
   @IsNotEmpty()
@@ -54,10 +55,10 @@ export class CreateStaffMemberDto {
   @IsIn(['ACTIVE', 'INACTIVE'])
   employment_status?: string;
 
-  @IsOptional()
-  @Transform(({ value }) => value === '' ? null : value == null ? value : String(value))
+  @Transform(({ value }) => value == null ? value : String(value))
   @IsString()
-  hub_id?: string | null;
+  @IsNotEmpty()
+  hub_id: string;
 
   @IsOptional()
   @Transform(({ value }) => value === '' ? null : value == null ? value : String(value))

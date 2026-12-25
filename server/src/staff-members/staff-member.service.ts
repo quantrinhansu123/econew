@@ -135,15 +135,33 @@ export class StaffMemberService {
     return this.toResponse(entity, isDirector(currentUser?.role_mask ?? 0));
   }
 
+  async nextCode(hubId: string) {
+    this.assertHubId(hubId);
+    const [row] = await this.staffRepository.query(
+      `SELECT staff_code_format(c.prefix, c.last_number + 1) AS employee_code
+       FROM hubs h JOIN staff_code_counters c ON c.prefix = staff_code_prefix(h.code)
+       WHERE h.id = $1 AND h.is_active AND h.deleted_at IS NULL`,
+      [hubId],
+    );
+    if (!row) throw new BadRequestException('Chọn bưu cục Hà Nội hoặc TP.HCM đang hoạt động.');
+    return { employee_code: row.employee_code };
+  }
+
+  private assertHubId(hubId: unknown) {
+    if (typeof hubId !== 'string' || !/^[1-9][0-9]{0,17}$/.test(hubId)) {
+      throw new BadRequestException('Vui lòng chọn bưu cục để cấp mã nhân sự.');
+    }
+  }
+
   async create(dto: CreateStaffMemberDto, currentUser: UserEntity) {
     this.assertCanManageCompensation(dto, currentUser);
     this.assertEmploymentDates(dto.hire_date, dto.termination_date);
     const department = await this.getActiveDepartment(dto.department_id);
-    await this.assertUnique(dto.employee_code, dto.phone, dto.user_id);
+    this.assertHubId(dto.hub_id);
+    await this.assertUnique(dto.phone, dto.user_id);
     await this.assertReferences(dto.hub_id, dto.user_id);
     const entity = this.staffRepository.create({
       ...this.mapDto(dto),
-      employee_code: dto.employee_code.trim().toUpperCase(),
       full_name: dto.full_name.trim(),
       department_id: department.id,
       department: department.name,
@@ -151,7 +169,9 @@ export class StaffMemberService {
       phone: dto.phone.trim(),
       password_hash: null,
     });
-    return this.toResponse(await this.staffRepository.save(entity), isDirector(currentUser.role_mask));
+    const saved = await this.staffRepository.save(entity);
+    // INSERT does not hydrate columns assigned by a database trigger.
+    return this.toResponse(await this.staffRepository.findOneByOrFail({ id: saved.id }), isDirector(currentUser.role_mask));
   }
 
   async update(id: string, dto: UpdateStaffMemberDto, currentUser: UserEntity) {
@@ -160,11 +180,12 @@ export class StaffMemberService {
     if (!entity) throw new NotFoundException('Không tìm thấy nhân sự');
     this.assertEmploymentDates(dto.hire_date === undefined ? entity.hire_date : dto.hire_date, dto.termination_date === undefined ? entity.termination_date : dto.termination_date);
     const department = dto.department_id ? await this.getActiveDepartment(dto.department_id) : null;
-    await this.assertUnique(dto.employee_code ?? entity.employee_code, dto.phone ?? entity.phone, dto.user_id === undefined ? entity.user_id ?? undefined : dto.user_id, id);
+    if (dto.hub_id !== undefined) this.assertHubId(dto.hub_id);
+    const transfer = dto.hub_id !== undefined && dto.hub_id !== entity.hub_id;
+    await this.assertUnique(dto.phone ?? entity.phone, dto.user_id === undefined ? entity.user_id ?? undefined : dto.user_id, id);
     await this.assertReferences(dto.hub_id, dto.user_id);
     await this.snapshotPreviousMonthsCompensationIfNeeded(entity, dto);
     Object.assign(entity, this.mapDto(dto));
-    if (dto.employee_code !== undefined) entity.employee_code = dto.employee_code.trim().toUpperCase();
     if (dto.full_name !== undefined) entity.full_name = dto.full_name.trim();
     if (dto.position !== undefined) entity.position = dto.position.trim();
     if (dto.phone !== undefined) entity.phone = dto.phone.trim();
@@ -172,7 +193,8 @@ export class StaffMemberService {
       entity.department_id = department.id;
       entity.department = department.name;
     }
-    return this.toResponse(await this.staffRepository.save(entity), isDirector(currentUser.role_mask));
+    const saved = await this.staffRepository.save(entity);
+    return this.toResponse(transfer ? await this.staffRepository.findOneByOrFail({ id }) : saved, isDirector(currentUser.role_mask));
   }
 
   async remove(id: string) {
@@ -685,7 +707,9 @@ export class StaffMemberService {
   private async assertReferences(hubId?: string | null, userId?: string | null) {
     if (hubId) {
       const hub = await this.staffRepository.manager.getRepository(HubEntity).findOne({ where: { id: hubId, is_active: true } });
-      if (!hub) throw new BadRequestException('Bưu cục không tồn tại hoặc đã ngừng sử dụng');
+      if (!hub || !['HAN', 'HN', 'HCM'].includes(hub.code.trim().toUpperCase())) {
+        throw new BadRequestException('Chọn bưu cục Hà Nội hoặc TP.HCM đang hoạt động.');
+      }
     }
     if (userId) {
       const user = await this.staffRepository.manager.getRepository(UserEntity).findOne({ where: { id: userId } });
@@ -693,14 +717,13 @@ export class StaffMemberService {
     }
   }
 
-  private async assertUnique(employeeCode: string, phone: string, userId?: string | null, ignoreId?: string) {
+  private async assertUnique(phone: string, userId?: string | null, ignoreId?: string) {
     const qb = this.staffRepository.createQueryBuilder('staff').where(new Brackets((inner) => {
-      inner.where('UPPER(staff.employee_code) = UPPER(:employeeCode)', { employeeCode: employeeCode.trim() })
-        .orWhere('staff.phone = :phone', { phone: phone.trim() });
+      inner.where('staff.phone = :phone', { phone: phone.trim() });
       if (userId) inner.orWhere('staff.user_id = :userId', { userId });
     }));
     if (ignoreId) qb.andWhere('staff.id != :ignoreId', { ignoreId });
-    if (await qb.getOne()) throw new ConflictException('Mã nhân sự, số điện thoại hoặc tài khoản liên kết đã tồn tại');
+    if (await qb.getOne()) throw new ConflictException('Số điện thoại hoặc tài khoản liên kết đã tồn tại');
   }
 
   private async assertUniqueDepartment(code: string, name: string, ignoreId?: string) {
