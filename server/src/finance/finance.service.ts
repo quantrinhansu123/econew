@@ -1,3 +1,4 @@
+import { codCollectionSql } from './cod-collection-sql';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
@@ -186,12 +187,7 @@ export class FinanceService {
     }
     const page = query.page ?? 1;
     const limit = this.resolveLimit(query.limit ?? 20);
-    const receiverPaidFreightSql = `CASE
-      WHEN COALESCE(waybill.cc_amount, 0) > 0 THEN waybill.cc_amount
-      WHEN waybill.payment_type = 'CC' THEN COALESCE(waybill.freight_amount, waybill.cost_amount, 0)
-      ELSE 0
-    END`;
-    const collectAmountSql = `(COALESCE(waybill.cod_amount, 0) + (${receiverPaidFreightSql}))`;
+    const { receiverPaidFreightSql, collectAmountSql } = codCollectionSql('waybill');
     const qb = this.waybillsRepository.createQueryBuilder('waybill')
       .leftJoin('hubs', 'origin_hub', 'origin_hub.id = waybill.origin_hub_id')
       .leftJoin('hubs', 'dest_hub', 'dest_hub.id = waybill.dest_hub_id')

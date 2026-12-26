@@ -14,6 +14,18 @@ describe('HCM history', () => {
     expect(values).toEqual(['2',0]);
     expect(hcmRunHistory('2',1,{},true,false).sql).not.toContain('w.cost_amount');
   });
+  it('scopes COD to permitted staff and applies status before paginating', () => {
+    const filter = { cod_status: 'PARTIAL' };
+    const query = hcmRunHistory('2', 1, filter, true, false, true);
+    expect(query.values).toEqual(['2', 0, 'PARTIAL']);
+    expect(query.sql).toContain('cod_reconciled_at IS NOT NULL');
+    expect(query.sql).toContain('assigned_count');
+    expect(query.sql).toContain('WHERE cod_status=$3');
+    expect(query.sql).not.toContain('AS receivable');
+    expect(hcmRunHistory('2',1,filter,true,false,false).sql).not.toMatch(/cod_|driver_due/);
+    expect(() => hcmRunHistory('2',1,{cod_status:'BAD'},true,true)).toThrow();
+  });
+
   it('rejects nonexistent dates', () => {
     expect(()=>hcmRunHistory('2',1,{to:'2026-02-30'},false,false)).toThrow();
   });

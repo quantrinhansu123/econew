@@ -45,11 +45,13 @@ export class DeliveryRunsService {
     const hub = await this.hub(this.source.manager, user);
     const costs = this.canSeeCosts(user);
     const revenue = isManager(user.role_mask);
-    const { sql, values } = hcmRunHistory(hub, page, filters, costs, revenue);
+    const collections = revenue || hasRole(user.role_mask, Roles.ACCOUNTANT);
+    const { sql, values } = hcmRunHistory(hub, page, filters, costs, revenue, collections);
     const rows = await this.source.query(sql, values);
     const first = rows[0];
     return { items: rows.slice(0, 50), has_more: rows.length > 50, total: first?.run_count ?? 0,
       ...(costs ? { total_payable: first?.total_payable ?? 0, total_remaining: first?.total_remaining ?? 0 } : {}),
+      ...(collections ? { total_driver_due: first?.total_driver_due ?? 0, total_cod_confirmed: first?.total_cod_confirmed ?? 0 } : {}),
       ...(revenue ? { total_receivable: first?.total_receivable ?? 0 } : {}) };
   }
 

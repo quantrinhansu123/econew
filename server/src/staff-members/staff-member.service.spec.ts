@@ -91,6 +91,32 @@ describe('StaffMemberService', () => {
     expect((await service.list({})).data[0].face_enrolled).toBe(true);
   });
 
+  it('only submits a consented face for active staff with a single-use ECO ticket', async () => {
+    const photo = { mimetype: 'image/jpeg', size: 3, buffer: Buffer.from([1, 2, 3]) } as Express.Multer.File;
+    const actor = { id: '4', role_mask: 16 } as any;
+    const http = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 201 }));
+    try {
+      await expect(service.enroll('1', [photo], 'false', actor)).rejects.toThrow('đồng ý');
+      expect(staffRepository.query).not.toHaveBeenCalled();
+      staffRepository.query.mockResolvedValueOnce([]);
+      await expect(service.enroll('1', [photo], 'true', actor)).rejects.toThrow('chưa hoạt động');
+      expect(http).not.toHaveBeenCalled();
+      await expect(service.enroll('1', [photo], 'true', actor)).resolves.toEqual({ face_enrolled: true });
+      expect(staffRepository.query).toHaveBeenLastCalledWith(
+        expect.stringContaining("employment_status='ACTIVE'"), [expect.any(String), '1', '4'],
+      );
+      const [url, init] = http.mock.calls[0];
+      expect(url).toMatch(/\/api\/eco\/face$/);
+      expect(new Headers(init?.headers).get('X-Eco-Ticket')).toBeTruthy();
+      expect((init?.body as FormData).get('consent')).toBe('true');
+      expect((init?.body as FormData).getAll('image')).toHaveLength(1);
+      http.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Ảnh mờ' }), { status: 422 }));
+      await expect(service.enroll('1', [photo], 'true', actor)).rejects.toThrow('Ảnh mờ');
+    } finally {
+      http.mockRestore();
+    }
+  });
+
   it('lists records with paging metadata', async () => {
     await expect(service.list({ page: 1, limit: 20 })).resolves.toMatchObject({ total: 1, page: 1, limit: 20 });
   });

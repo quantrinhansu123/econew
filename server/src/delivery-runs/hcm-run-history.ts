@@ -1,8 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
+import { codCollectionSql } from '../finance/cod-collection-sql';
 
 type Filters = Record<string, unknown>;
 
-export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:boolean, revenue:boolean) {
+// Use differences of rounded cumulative amounts so the final VND reconciles
+// even for uneven splits. One run gets the bill in full if it is the only assignee.
+function allocatedCollection(amount: string) {
+  return `coalesce(sum(
+    round((${amount})::numeric * (al.prior + a.package_count) / nullif(al.assigned_count, 0)) -
+    round((${amount})::numeric * al.prior / nullif(al.assigned_count, 0))
+  ), 0)`;
+}
+
+export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:boolean, revenue:boolean, collections = revenue) {
   const values: (number|string)[] = [hub, Math.max(0, page-1)*50];
   const bind = (value:string) => '$'+values.push(value);
   const get = (key:string) => typeof filters[key] === 'string' ? filters[key].trim().slice(0,100) : '';
@@ -26,6 +36,12 @@ export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:bo
   }
   if (get('from') && get('to') && get('from')>get('to')) throw new BadRequestException('Ngày bắt đầu sau ngày kết thúc');
   if (get('status')) after.push(`run_status=${bind(get('status'))}`);
+  if (collections && get('cod_status')) {
+    const status = get('cod_status');
+    if (!['NONE', 'UNCONFIRMED', 'PARTIAL', 'CONFIRMED', 'MISMATCH'].includes(status))
+      throw new BadRequestException('Trạng thái xác nhận COD không hợp lệ');
+    after.push(`cod_status=${bind(status)}`);
+  }
   if (costs) {
     for(const column of ['expense_status','freight_status']) {
       if(get(column)) after.push(`${column}=${bind(get(column))}`);
@@ -34,14 +50,25 @@ export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:bo
   }
 
   // Allocate the bill once across active runs, including splits outside the filtered page.
-  const sql = `WITH ${revenue ? `allocations AS (
-    SELECT a.id, a.waybill_id,a.package_count,
+  const allocate = revenue || collections;
+  const due = codCollectionSql('w').collectAmountSql;
+  const confirmed = 'CASE WHEN w.cod_reconciled_at IS NOT NULL THEN coalesce(w.cod_collected_amount,0) ELSE 0 END';
+  const sql = `WITH ${allocate ? `allocations AS (
+    SELECT a.id,
+      ${collections ? `sum(a.package_count) OVER(PARTITION BY a.waybill_id) AS assigned_count,
+        min(a.run_id) OVER(PARTITION BY a.waybill_id) <> max(a.run_id) OVER(PARTITION BY a.waybill_id) AS split_bill,` : ''}
       COALESCE(sum(a.package_count) OVER(PARTITION BY a.waybill_id ORDER BY a.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) prior
     FROM delivery_run_tasks a JOIN delivery_runs dr ON dr.id=a.run_id
     WHERE dr.hub_id=$1 AND dr.deleted_at IS NULL AND a.released_at IS NULL
   ),` : ''} records AS (
     SELECT r.*,v.name AS vendor_name,n.*,
       CASE WHEN r.departed_at IS NOT NULL THEN 'HANDED' WHEN r.loading_started_at IS NOT NULL THEN 'LOADING' ELSE 'PLANNED' END AS run_status
+      ${collections ? `, CASE
+        WHEN n.cod_mismatch THEN 'MISMATCH'
+        WHEN n.driver_due=0 THEN 'NONE'
+        WHEN n.cod_confirmed=0 THEN 'UNCONFIRMED'
+        WHEN n.cod_confirmed<n.driver_due THEN 'PARTIAL'
+        ELSE 'CONFIRMED' END AS cod_status` : ''}
       ${costs ? `,e.*,to_jsonb(freight) AS freight,
         CASE WHEN e.total_amount=0 THEN 'NONE' WHEN e.paid_amount=0 THEN 'UNPAID'
           WHEN e.paid_amount<e.total_amount THEN 'PARTIAL' ELSE 'PAID' END AS expense_status,
@@ -54,8 +81,13 @@ export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:bo
         ${revenue ? `, coalesce(sum(
           round(coalesce(w.freight_amount,w.cost_amount,0)*least(al.prior+a.package_count,greatest(w.package_count,1))/greatest(w.package_count,1)) -
           round(coalesce(w.freight_amount,w.cost_amount,0)*least(al.prior,greatest(w.package_count,1))/greatest(w.package_count,1))),0) AS receivable` : ''}
+        ${collections ? `, ${allocatedCollection(due)} AS driver_due,
+          ${allocatedCollection(confirmed)} AS cod_confirmed,
+          coalesce(bool_or(al.split_bill AND ${due} > 0), false) AS cod_allocated,
+          coalesce(bool_or(w.cod_reconciled_at IS NOT NULL AND
+            (coalesce(w.cod_collected_amount,0) > ${due} OR coalesce(w.cod_collected_amount,0) < 0)),false) AS cod_mismatch` : ''}
       FROM delivery_run_tasks a JOIN waybills w ON w.id=a.waybill_id LEFT JOIN waybill_splits s ON s.id=a.split_id
-      ${revenue ? 'JOIN allocations al ON al.id=a.id' : ''}
+      ${allocate ? 'JOIN allocations al ON al.id=a.id' : ''}
       WHERE a.run_id=r.id AND a.released_at IS NULL
     ) n
     ${costs ? `CROSS JOIN LATERAL (
@@ -73,6 +105,7 @@ export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:bo
   )
   SELECT records.*,count(*) OVER()::int AS run_count
     ${costs ? ',sum(payable) OVER() AS total_payable,sum(remaining) OVER() AS total_remaining' : ''}
+    ${collections ? ',sum(driver_due) OVER() AS total_driver_due,sum(cod_confirmed) OVER() AS total_cod_confirmed' : ''}
     ${revenue ? ',sum(receivable) OVER() AS total_receivable' : ''}
   FROM records ${after.length?'WHERE '+after.join(' AND '):''}
   ORDER BY planned_departure_at DESC,id DESC LIMIT 51 OFFSET $2`;
