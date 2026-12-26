@@ -6,6 +6,7 @@ import {
   applyServerNextCodesToBulkRows,
   assignBulkWaybillCodes,
   buildBulkCreatePayload,
+  buildOrderBulkTemplate,
   bulkRowToOrderForm,
   enrichOrderBulkRowsWithCustomers,
   parseOrderBulkWorkbook,
@@ -310,5 +311,72 @@ describe('order bulk Excel template', () => {
 
     applyServerNextCodesToBulkRows(rows, hubs, new Map([['1', 'ECOHAN108971']]));
     expect(rows.map((row) => row.values.soBill)).toEqual(['ECOHAN108971', 'ECOHAN108972']);
+  });
+});
+
+describe('bulk bill cargo', () => {
+  const hubs = [{ id: '1', code: 'HAN', name: 'Hà Nội' }, { id: '2', code: 'HCM', name: 'TP.HCM' }];
+  const parse = (noiDung: string) => {
+    const fields: Record<string, string> = {
+      bcGui: 'HAN', bcDen: 'HCM', maKh: 'A', nguoiGui: 'A', dichVu: '72h', giaoHang: 'Tận nơi',
+      ngayDi: '26/12/2026', donGiaDonVi: 'Kg', donGia: '5000', phuongThuc: 'Công nợ tháng', noiDung,
+    };
+    const parsed = parseOrderBulkWorkbook(workbookBuffer([
+      ORDER_BULK_COLUMNS.map(orderBulkHeaderLabel), ORDER_BULK_COLUMNS.map(c => fields[c.key] ?? ''),
+    ]));
+    expect(parsed).toHaveLength(1);
+    return parsed[0].values;
+  };
+  it('imports the example as one priced bill with three separate items', () => {
+    const workbook = buildOrderBulkTemplate();
+    expect(workbook.Sheets.Don_hang.Z2.v).toBe('Nội dung');
+    expect(parseOrderBulkWorkbook(write(workbook, { type: 'array', bookType: 'xlsx' }))).toHaveLength(0);
+    const values = parse(workbook.Sheets.Vi_du_noi_dung.A2.v);
+    expect(validateOrderBulkRow(values, hubs)).toEqual([]);
+    const form = bulkRowToOrderForm(values, hubs, {});
+    const payload = buildBulkCreatePayload(form);
+    expect(payload).toMatchObject({
+      package_count: 6, weight: 300, the_tich_m3: 1.5, freight_amount: 1_500_000,
+      cargo_items: [
+        { code: 'Áo', package_count: 2, weight: 100, volume_m3: 0.5 },
+        { code: 'Quần', package_count: 3, weight: 150, volume_m3: 0.8 },
+        { code: 'Túi', package_count: 1, weight: 50, volume_m3: 0.2 },
+      ],
+    });
+    expect(payload.noi_dung).toContain('Quần · 3 kiện');
+  });
+  it('supports omitted measures, decimal commas and legacy text', () => {
+    const v = parse('Đồ mẫu cũ');
+    v.klKg = '25';
+    v.soKien = '2';
+    const payload = buildBulkCreatePayload(bulkRowToOrderForm(v, hubs, {}));
+    expect(payload.cargo_items).toBeUndefined();
+    expect(payload.noi_dung).toBe('Đồ mẫu cũ');
+    expect(payload.package_count).toBe(2);
+    v.noiDung = 'A\r\nB';
+    expect(validateOrderBulkRow(v, hubs)).toEqual([]);
+    expect(bulkRowToOrderForm(v, hubs, {}).cargoItems).toHaveLength(2);
+    const v2 = parse('X | 1 | | 0,4\nY | 2 | | 1.01');
+    expect(validateOrderBulkRow(v2, hubs)).toEqual([]);
+    expect(bulkRowToOrderForm(v2, hubs, {}).m3).toBe('1.41');
+  });
+  it.each([
+    ['A | 1 | 2\na | 2 | 3', 'trùng mã'],
+    ['A | 0 | 1', 'nguyên dương'],
+    ['A | 2.5 | 1', 'nguyên dương'],
+    ['A | 1 | -2', 'không hợp lệ'],
+    ['A | 1 | 2 | 3 | 4', 'thừa cột'],
+    ['A | 1 | 10\nB | 2', 'tất cả mặt hàng'],
+    ['|1|1', 'cần mã'],
+  ])('rejects invalid input %s before creating a bill', (content, problem) => {
+    const v = parse(content);
+    expect(validateOrderBulkRow(v, hubs).join(' ')).toContain(problem);
+    expect(() => bulkRowToOrderForm(v, hubs, {})).toThrow(problem);
+  });
+  it('flags conflicting manual totals and bounds item count', () => {
+    const v = parse('H1 | 3 | 5 | 0,5');
+    expect(validateOrderBulkRow({ ...v, soKien: '1', klKg: '4', m3: '2' }, hubs)).toHaveLength(3);
+    v.noiDung = Array.from({length:301}, (_, i) => 'H' + i + '|1|1').join('\n');
+    expect(validateOrderBulkRow(v, hubs).join(' ')).toContain('300');
   });
 });

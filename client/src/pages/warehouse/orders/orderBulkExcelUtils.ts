@@ -1,4 +1,5 @@
 import { read, SSF, utils, writeFile } from 'xlsx';
+import { parseBulkCargo } from './orderBulkCargo';
 import { emptyOrderForm, normalizeDeliveryMethod } from './orderFormData';
 import type { NewOrderFormState } from './orderFormTypes';
 import {
@@ -134,7 +135,7 @@ function findHeaderRowIndex(matrix: unknown[][]) {
   return bestMatchCount >= 4 ? bestIndex : -1;
 }
 
-export function downloadOrderBulkTemplate() {
+export function buildOrderBulkTemplate() {
   const notes = ORDER_BULK_COLUMNS.map((column) => ORDER_BULK_TEMPLATE_NOTES[column.key] || '');
   const headers = ORDER_BULK_COLUMNS.map(orderBulkHeaderLabel);
   const sample = ORDER_BULK_COLUMNS.map((column) => column.sample ?? '');
@@ -146,11 +147,41 @@ export function downloadOrderBulkTemplate() {
   const workbook = utils.book_new();
   const orderSheet = utils.aoa_to_sheet([notes, headers, sample]);
   orderSheet['!cols'] = ORDER_BULK_COLUMNS.map((column) => ({
-    wch: Math.max(12, column.label.length + 3, (ORDER_BULK_TEMPLATE_NOTES[column.key] || '').length > 24 ? 24 : 0),
+    wch: column.key === 'noiDung' ? 44 : Math.max(12, column.label.length + 3, (ORDER_BULK_TEMPLATE_NOTES[column.key] || '').length > 24 ? 24 : 0),
   }));
+  orderSheet['!rows'] = [{ hpt: 48 }, { hpt: 24 }, { hpt: 22 }];
+  const headerStyle = {
+    font: { bold: true, color: { rgb: 'FFFFFF' } },
+    fill: { fgColor: { rgb: '17457B' } },
+    alignment: { vertical: 'center' },
+  };
+  ORDER_BULK_COLUMNS.forEach((column, c) => {
+    const note = orderSheet[utils.encode_cell({ r: 0, c })];
+    if (note) note.s = { alignment: { wrapText: true, vertical: 'center' }, font: { color: { rgb: '475569' } } };
+    const header = orderSheet[utils.encode_cell({ r: 1, c })];
+    header.s = column.key === 'noiDung' ? { ...headerStyle, fill: { fgColor: { rgb: '047857' } } } : headerStyle;
+  });
+  const instructionsSheet = utils.json_to_sheet(instructions);
+  instructionsSheet['!cols'] = [{ wch: 6 }, { wch: 130 }];
+  const examples = utils.aoa_to_sheet([
+    ['Nội dung để sao chép vào ô Z', 'Số kiện', 'Kg', 'm³'],
+    ['Áo | 2 | 100 | 0,5\nQuần | 3 | 150 | 0,8\nTúi | 1 | 50 | 0,2', 6, 300, 1.5],
+    ['A01 | 2 | 10\nA02 | 3 | 15', 5, 25, ''],
+    ['Hàng mẫu', 1, 50, ''],
+  ]);
+  examples['!cols'] = [{ wch: 45 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+  examples['!rows'] = [{ hpt: 22 }, { hpt: 54 }, { hpt: 38 }];
+  for (const key of ['A1', 'B1']) instructionsSheet[key].s = headerStyle;
+  for (const key of ['A1', 'B1', 'C1', 'D1']) examples[key].s = headerStyle;
+  for (const key of ['A2', 'A3']) examples[key].s = { alignment: { wrapText: true } };
   utils.book_append_sheet(workbook, orderSheet, 'Don_hang');
-  utils.book_append_sheet(workbook, utils.json_to_sheet(instructions), 'Huong_dan');
-  writeFile(workbook, 'mau-nhap-don-hang-loat.xlsx');
+  utils.book_append_sheet(workbook, instructionsSheet, 'Huong_dan');
+  utils.book_append_sheet(workbook, examples, 'Vi_du_noi_dung');
+  return workbook;
+}
+
+export function downloadOrderBulkTemplate() {
+  writeFile(buildOrderBulkTemplate(), 'mau-nhap-don-hang-loat.xlsx');
 }
 
 function emptyBulkRow(): OrderBulkRow {
@@ -292,7 +323,9 @@ export function validateOrderBulkRow(
     errors.push('SĐT người nhận không hợp lệ.');
   }
 
-  if (!hasWeightInput(values)) {
+  const cargo = parseBulkCargo(values);
+  errors.push(...cargo.errors);
+  if (!hasWeightInput({ ...values, ...cargo.values })) {
     errors.push('Cần Số cân (kg), hoặc Dài/Rộng/Cao (cm), hoặc Số khối (m³).');
   }
 
@@ -360,6 +393,9 @@ export function bulkRowToOrderForm(
     giamGia: values.giamGia || '0',
   };
 
+  const cargo = parseBulkCargo(values);
+  if (cargo.errors.length) throw new Error(cargo.errors.join(' '));
+  if (cargo.items.length) Object.assign(base, cargo.values, { cargoItems: cargo.items });
   const volumetric = calcVolumetricWeight(base.chieuDai, base.chieuRong, base.chieuCao);
   return applyPricingToForm({
     ...base,

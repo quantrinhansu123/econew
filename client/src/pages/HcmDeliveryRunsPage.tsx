@@ -12,7 +12,21 @@ import HcmRunCreateForm, { type RunOptions } from './delivery/hcm-runs/HcmRunCre
 import { fromHcmDepartureInput, toHcmDepartureInput } from './delivery/hcm-runs/hcmRunDeparture';
 import { RowActionsMenu, RowActionsMenuItem } from '../components/ui/RowActionsMenu';
 
+const codLabels = {
+  NONE: 'Không phải thu', UNCONFIRMED: 'Chưa xác nhận', PARTIAL: 'Đã xác nhận một phần',
+  CONFIRMED: 'Đã xác nhận đủ', MISMATCH: 'Cần đối chiếu',
+};
+type CodStatus = keyof typeof codLabels;
+const codColors: Record<CodStatus, string> = {
+  NONE: 'text-slate-500', UNCONFIRMED: 'text-amber-800', PARTIAL: 'text-blue-700',
+  CONFIRMED: 'text-emerald-700', MISMATCH: 'text-red-700',
+};
+
 interface Run {
+  cod_status?: CodStatus;
+  driver_due?: number | string;
+  cod_confirmed?: number | string;
+  cod_allocated?: boolean;
   run_status?: string;
   expense_status?: string;
   freight_status?: string;
@@ -69,12 +83,14 @@ interface Page<T> { items: T[]; has_more: boolean }
 interface HistoryPage extends Page<Run> {
   total: number;
   total_receivable?: number;
+  total_driver_due?: number | string;
+  total_cod_confirmed?: number | string;
   total_payable?: number;
   total_remaining?: number;
 }
 const statusLabels: Record<string,string> = { PLANNED:'Lập kế hoạch', LOADING:'Đang xếp xe', HANDED:'Đã bàn giao' };
 const paidLabels: Record<string,string> = { NONE:'Chưa nhập',UNPAID:'Chưa chi',PARTIAL:'Chi một phần',PAID:'Đã chi' };
-const filtersBlank = { q:'',run:'',vehicle:'',vendor:'',from:'',to:'',bill:'',status:'',expense_status:'',freight_status:'',proposal:'' };
+const filtersBlank = { q:'',run:'',vehicle:'',vendor:'',cod_status:'',from:'',to:'',bill:'',status:'',expense_status:'',freight_status:'',proposal:'' };
 interface Option { id: string; label: string }
 
 const inputClass = 'h-9 w-full rounded-lg border border-border bg-white px-2.5 text-sm outline-none focus:border-primary';
@@ -175,12 +191,33 @@ export default function HcmDeliveryRunsPage() {
         'Chuyến':'HCM #'+item.id, 'Biển số':item.license_plate,'Tài xế':item.driver_name,
         'NCC':item.assignment_type==='INTERNAL'?'Nội bộ':item.vendor_name,'Khởi hành dự kiến':dateTime(item.planned_departure_at),
         'Đơn':item.bill_count,'Kiện':item.package_count,'Trạng thái':statusLabels[item.run_status || ''],
-        ...(viewRevenue?{'Phải thu':Number(item.receivable)}:{}),
-        ...(viewCosts?{'Chi phí':Number(item.total_amount),'Đã chi phí':Number(item.paid_amount),
+        ...(finance ? {
+          'Lái xe phải thu': Number(item.driver_due ?? 0),
+          'Xác nhận COD': item.cod_status ? codLabels[item.cod_status] : '',
+          'Đã xác nhận thu': Number(item.cod_confirmed ?? 0),
+          'Chưa xác nhận thu': Math.max(0, Number(item.driver_due ?? 0) - Number(item.cod_confirmed ?? 0)),
+          'Phân bổ theo kiện': item.cod_allocated ? 'Có' : 'Không',
+        } : {}),
+        ...(viewRevenue?{'Phải thu cước':Number(item.receivable ?? 0)}:{}),
+        ...(viewCosts?{'Chi phí':Number(item.total_amount ?? 0),'Đã chi phí':Number(item.paid_amount ?? 0),
           'Thanh toán chi phí':paidLabels[item.expense_status || ''],'Cước chuyến':Number(item.freight?.amount??0),
           'Thanh toán cước':paidLabels[item.freight_status || ''],'Đề nghị':proposalLabels(item),
-          'Phải trả':Number(item.payable),'Còn phải trả':Number(item.remaining)}:{}),
+          'Phải trả':Number(item.payable ?? 0),'Còn phải trả':Number(item.remaining ?? 0)}:{}),
       })));
+      const range = XLSX.utils.decode_range(sheet['!ref']!);
+      sheet['!autofilter'] = { ref: sheet['!ref']! };
+      sheet['!cols'] = Array.from({ length: range.e.c + 1 }, (_, c) => {
+        const header = sheet[XLSX.utils.encode_cell({ r: 0, c })];
+        header.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '17457B' } } };
+        const label = String(header.v);
+        return { wch: Math.max(label.length + 6, ['Tài xế', 'NCC', 'Xác nhận COD', 'Đề nghị'].includes(label) ? 28 : 18) };
+      });
+      sheet['!rows'] = [{ hpt: 24 }];
+      for (const [address, cell] of Object.entries(sheet)) {
+        if (address.startsWith('!') || cell.t !== 'n') continue;
+        const column = XLSX.utils.decode_cell(address).c;
+        if (column > 7) cell.z = '#,##0" đ"';
+      }
       const book=XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book,sheet,'Chuyến giao HCM');
       XLSX.writeFile(book,'chuyen-giao-hcm.xlsx');
@@ -363,16 +400,22 @@ export default function HcmDeliveryRunsPage() {
       </div>
       {history.data && <div className="flex flex-wrap gap-x-6 gap-y-2 bg-muted/30 px-4 py-3 text-sm tabular-nums">
         <strong>{history.data.total} chuyến</strong>
+        {finance && history.data.total_driver_due != null && <>
+          <span title="Tiền thu hộ và cước người nhận trả. Bill đi nhiều xe được chia theo số kiện đã xếp.">Lái xe phải thu <strong>{formatMoney(history.data.total_driver_due)}</strong></span>
+          <span>Đã xác nhận COD <strong className="text-emerald-700">{formatMoney(history.data.total_cod_confirmed ?? 0)}</strong></span>
+        </>}
         {viewRevenue && <span title="Cước vận đơn phân bổ theo số kiện từng chuyến, không cộng tiền thu hộ COD.">Phải thu cước <strong className="text-emerald-700">{formatMoney(history.data.total_receivable??0)}</strong></span>}
         {viewCosts && <><span title="Cước chuyến và các chi phí phát sinh, gồm cả khoản đã thanh toán.">Phải trả <strong>{formatMoney(history.data.total_payable??0)}</strong></span>
           <span>Còn phải trả <strong className="text-amber-800">{formatMoney(history.data.total_remaining??0)}</strong></span></>}
       </div>}
       <LoadingNote state={history} />
       {history.data && <><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm">
-        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế','NCC', 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewRevenue ? ['Phải thu cước'] : []), ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước','Đề nghị thanh toán'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
+        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế','NCC', ...(finance ? ['Lái xe phải thu', 'Xác nhận COD'] : []), 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewRevenue ? ['Phải thu cước'] : []), ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước','Đề nghị thanh toán'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
         <tr className="[&>th]:min-w-32 [&>th]:px-2 [&>th]:pb-2">
           <th>{field('run','Mã chuyến')}</th><th className="!min-w-48">{field('vehicle','Biển số, tài xế')}</th>
-          <th>{field('vendor','Tên NCC')}</th><th/>
+          <th>{field('vendor','Tên NCC')}</th>
+          {finance && <><th/><th className="!min-w-52">{field('cod_status','Trạng thái xác nhận COD',codLabels)}</th></>}
+          <th/>
           <th>{field('bill','Mã bill')}</th><th>{field('status','Trạng thái chuyến',statusLabels)}</th>
           {viewRevenue && <th/>}
           {viewCosts && <><th>{field('expense_status','Thanh toán chi phí',paidLabels)}</th><th/>
@@ -383,6 +426,20 @@ export default function HcmDeliveryRunsPage() {
         <tbody className="divide-y">{history.data.items.map((item) => <tr key={item.id} className={runId === item.id ? 'bg-primary/5' : undefined}>
           <td className="px-3 py-2"><button type="button" onClick={() => selectRun(item.id)} className="font-black text-primary underline">HCM #{item.id}</button></td>
           <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}</td><td className="px-3 py-2"><span>{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
+          {finance && <>
+            <td className="whitespace-nowrap px-3 py-2 font-semibold tabular-nums">
+              {item.driver_due == null ? '—' : formatMoney(item.driver_due)}
+              {item.cod_allocated && <span className="block text-xs font-normal text-muted-foreground" title="Chia tiền từng bill theo số kiện đã xếp của từng xe. Kế toán xác nhận theo cả bill.">Phân bổ theo kiện</span>}
+            </td>
+            <td className="whitespace-nowrap px-3 py-2">
+              {item.cod_status ? <>
+                <span className={`text-xs font-bold ${codColors[item.cod_status]}`}>{codLabels[item.cod_status]}</span>
+                {item.cod_status !== 'NONE' && <span className="block text-xs tabular-nums">
+                  {formatMoney(item.cod_confirmed ?? 0)} / {formatMoney(item.driver_due ?? 0)}
+                </span>}
+              </> : '—'}
+            </td>
+          </>}
           <td className="px-3 py-2">{dateTime(item.planned_departure_at)}</td><td className="px-3 py-2">{item.bill_count} · {item.package_count}</td>
           <td className="px-3 py-2">{item.departed_at ? 'Đã bàn giao' : item.loading_started_at ? 'Đang xếp xe' : 'Lập kế hoạch'}
             {item.departed_at && <span className="block text-xs text-muted-foreground">Thành công {item.delivered_count ?? 0} · Không thành công {item.failed_count ?? 0}</span>}

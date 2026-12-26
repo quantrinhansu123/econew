@@ -14,9 +14,26 @@ import {
   resolveBulkHubId,
   type ParsedOrderBulkRow,
 } from '../orderBulkExcelUtils';
+import { parseBulkCargo } from '../orderBulkCargo';
 import { createBulkWaybillWithFreshCode } from '../orderBulkCreate';
 import type { CustomerRecord } from '../../customers/customerFormTypes';
 import type { CustomerListItem, CustomerListResponse } from '../../customers/types';
+
+function CargoPreview({ row }: { row: ParsedOrderBulkRow }) {
+  const { items, values, errors } = parseBulkCargo(row.values);
+  if (!items.length || errors.length) return <span className="whitespace-pre-line">{row.values.noiDung || '—'}</span>;
+  const display = (value: string) => value.replace('.', ',');
+  return <details>
+    <summary className="cursor-pointer font-semibold text-primary">
+      {items.length} mặt hàng · {values.soKien} kiện
+      {values.klKg && ` · ${display(values.klKg)} kg`}{values.m3 && ` · ${display(values.m3)} m³`}
+    </summary>
+    <ul className="mt-1 space-y-1">{items.map(item => <li key={item.code}>
+      {item.code} · {item.packageCount} kiện
+      {item.weight && ` · ${display(item.weight)} kg`}{item.volumeM3 && ` · ${display(item.volumeM3)} m³`}
+    </li>)}</ul>
+  </details>;
+}
 
 interface Props {
   isOpen: boolean;
@@ -237,7 +254,7 @@ export default function OrderBulkImportDialog({
           </div>
           <div className="min-w-0 flex-1">
             <h2 className="text-[15px] font-extrabold text-foreground">Nhập đơn hàng loạt</h2>
-            <p className="text-[12px] font-medium text-muted-foreground">Tải mẫu Excel, điền dữ liệu và tải lên.</p>
+            <p className="text-[12px] font-medium text-muted-foreground">Mỗi hàng Excel là một bill. Trong ô Z, xuống dòng để thêm mặt hàng theo mẫu Mã | Số kiện | Kg | m³.</p>
           </div>
           <button
             type="button"
@@ -323,6 +340,7 @@ export default function OrderBulkImportDialog({
                       <th className="px-3 py-2">Dòng</th>
                       <th className="px-3 py-2">Số bill</th>
                       <th className="px-3 py-2">Người gửi → nhận</th>
+                      <th className="px-3 py-2">Nội dung hàng</th>
                       <th className="px-3 py-2">Trạng thái</th>
                     </tr>
                   </thead>
@@ -334,6 +352,9 @@ export default function OrderBulkImportDialog({
                         <td className="px-3 py-2">
                           <p className="font-semibold">{row.values.nguoiGui} → {row.values.nguoiNhan}</p>
                           <p className="text-[11px] text-muted-foreground">{row.values.bcGui} → {row.values.bcDen}</p>
+                        </td>
+                        <td className="px-3 py-2">
+                          <CargoPreview row={row} />
                         </td>
                         <td className="px-3 py-2">
                           {row.errors.length === 0 ? (

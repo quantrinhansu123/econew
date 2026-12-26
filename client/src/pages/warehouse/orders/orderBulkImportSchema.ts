@@ -64,6 +64,7 @@ export const ORDER_BULK_TEMPLATE_NOTES: Partial<Record<OrderBulkFieldKey, string
   ngayDi: 'bắt buộc; nhập dd/mm/yyyy',
   klQuyDoi: 'dùng tính cước theo Kg; để trống sẽ lấy trọng lượng thực',
   nvgn: 'tự nhảy',
+  noiDung: 'Mỗi dòng trong ô là mã | số kiện | kg | m³',
   phuongThuc: 'bắt buộc',
 };
 
@@ -112,6 +113,11 @@ export const ORDER_BULK_COLUMNS: OrderBulkColumn[] = [
 ];
 
 export const ORDER_BULK_INSTRUCTIONS = [
+  'Mỗi dòng Excel là một bill. Trong ô Z (Nội dung), bấm Alt + Enter để thêm mặt hàng vào cùng bill.',
+  'Mỗi mặt hàng theo thứ tự mã hoặc tên | số kiện | kg | m³. Xem ví dụ ở trang Vi_du_noi_dung.',
+  'Có thể bỏ kg hoặc m³ cho cả danh sách. Nếu từng dòng chỉ có tên, mỗi dòng được tính là 1 kiện.',
+  'Để trống ô tổng số kiện, kg, m³ khi đã khai chi tiết. Nếu điền tổng thì số liệu phải khớp.',
+  'Mỗi mã hàng xuất hiện một lần, tối đa 300 mặt hàng trên một bill. Nội dung một dòng chữ dùng như mẫu cũ.',
   'Cột có dấu * là bắt buộc. Cột không có * để trống được.',
   'BC gửi / BC đến: nhập mã bưu cục (HAN, HCM, …).',
   'Mã KH*: hệ thống tự lấy người gửi và SĐT khách hàng từ hồ sơ Mã KH.',
