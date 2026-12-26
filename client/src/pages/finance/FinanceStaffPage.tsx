@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { StaffFaceInput, type FaceInput, emptyFace } from "./StaffFaceInput";
+import { StaffFaceInput, type FaceInput } from "./StaffFaceInput";
 import { createPortal } from "react-dom";
 import { ApiError, apiRequest } from "../../lib/api";
 import { getStoredAuthUser } from "../../lib/authUser";
@@ -25,6 +25,8 @@ import type {
   StaffPageResponse,
   StaffRecord,
 } from "./staffTypes";
+
+const emptyFace: FaceInput = { files: [], consent: false };
 
 type Reference = {
   id: string | number;
@@ -224,7 +226,6 @@ export default function FinanceStaffPage() {
     }
     if (editing && form.hub_id !== String(editing.hub_id ?? editing.hub?.id ?? "") &&
         !window.confirm(`Chuyển bưu cục sẽ cấp mã mới cho ${form.full_name}. Lịch sử công và lương được giữ nguyên. Tiếp tục?`)) return;
-    if (face.code.trim() && !window.confirm(`Gắn lịch sử chấm công và khuôn mặt mã ${face.code.trim()} cho ${form.full_name}? Hãy kiểm tra đúng người trước khi xác nhận.`)) return;
     setSaving(true);
     setError("");
     try {
@@ -261,16 +262,12 @@ export default function FinanceStaffPage() {
           body,
         },
       );
-      if (face.files.length || face.code.trim()) {
+      if (face.files.length) {
         try {
-          if (face.code.trim()) {
-            await apiRequest(`/staff-members/${saved.id}/link-face`,{method:"POST",body:{employee_id:face.code.trim()}});
-          } else {
-            const data = new FormData();
-            data.set("consent","true");
-            face.files.forEach(file => data.append("image",file));
-            await apiRequest(`/staff-members/${saved.id}/face`,{method:"POST",body:data});
-          }
+          const data = new FormData();
+          data.set("consent", "true");
+          face.files.forEach((file) => data.append("image", file));
+          await apiRequest(`/staff-members/${saved.id}/face`, { method: "POST", body: data });
         } catch (error) {
           setEditing(saved);
           setForm((prev) => ({ ...prev, employee_code: saved.employee_code }));
@@ -811,8 +808,7 @@ function StaffDialog({
               </Field>
             </>
           )}
-          <StaffFaceInput value={face} onChange={setFace} disabled={saving} enrolled={enrolled}
-            canLink={!enrolled && !!((getStoredAuthUser()?.role_mask ?? 0) & 96)} />
+          <StaffFaceInput value={face} onChange={setFace} disabled={saving} enrolled={enrolled} />
           <Field label="Ghi chú" className="sm:col-span-2 lg:col-span-3">
             <textarea
               value={form.note}
