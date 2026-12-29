@@ -241,6 +241,7 @@ export const moduleGroups: ModuleGroup[] = [
       { icon: Settings, title: 'Nhà cung cấp (NCC)', description: 'Quản lý toàn bộ NCC đường trục, nội thành và công nợ phải trả.', colorScheme: 'purple', path: '/admin/vendors', requiredRoleMask: MANAGER_ROLES },
       { icon: TruckIcon, title: 'Nhà xe', description: 'Gán BKS theo khu vực và chọn từ danh sách NCC.', colorScheme: 'cyan', path: '/admin/carriers', requiredRoleMask: MANAGER_ROLES },
       { icon: DatabaseBackup, title: 'Backup dữ liệu', description: 'Chọn bảng public Supabase để tải JSON hoặc đẩy lên khôi phục.', colorScheme: 'orange', path: '/admin/backup', requiredRoleMask: DIRECTOR, directorOnly: true },
+      { icon: Settings, title: 'Tri thức Bot Zalo', description: 'Thêm, sửa, bật/tắt nội dung tri thức bot econew dùng để trả lời câu hỏi thông tin dự án.', colorScheme: 'emerald', path: '/admin/bot-knowledge', requiredRoleMask: MANAGER_ROLES },
       { icon: Printer, title: 'In phiếu giao nhận', description: 'Template in phiếu giao nhận riêng.', colorScheme: 'orange', path: '/print/waybill/:id', isPrint: true },
       { icon: IdCard, title: 'Hồ sơ & cài đặt cá nhân', description: 'Quản lý hồ sơ và tuỳ chọn cá nhân.', colorScheme: 'green', path: '/profile' },
     ],

@@ -44,3 +44,7 @@ services:
         value: "10000"
       - key: DB_IDLE_TIMEOUT_MS
         value: "30000"
+      - key: BOT_SEARCH_API_KEY
+        sync: false
+      - key: BOT_SEARCH_ROLE_MASK
+        value: "32"

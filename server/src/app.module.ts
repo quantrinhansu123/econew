@@ -22,6 +22,7 @@ import { NorthSouthShipmentModule } from './north-south-shipments/north-south-sh
 import { ReconciliationsModule } from './reconciliations/reconciliations.module';
 import { RoutesModule } from './routes/routes.module';
 import { SearchModule } from './search/search.module';
+import { BotModule } from './bot/bot.module';
 import { StaffMemberModule } from './staff-members/staff-member.module';
 import { TripsModule } from './trips/trips.module';
 import { TrucksModule } from './trucks/trucks.module';
@@ -102,6 +103,7 @@ const getPositiveInteger = (value: string | undefined, fallback: number) => {
     DashboardModule,
     DeliveryDistanceModule,
     SearchModule,
+    BotModule,
     FinanceModule,
     VehicleDirectoryModule,
     VehicleCostModule,

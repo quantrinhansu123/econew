@@ -27,7 +27,7 @@ async function bootstrap() {
     origin: corsOriginDelegate,
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'x-api-key'],
   });
   app.setGlobalPrefix('api/v1');
   app.useGlobalPipes(

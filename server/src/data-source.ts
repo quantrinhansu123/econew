@@ -48,6 +48,7 @@ import { WaybillChangeLogEntity } from './waybills/waybill-change-log.entity';
 import { WaybillSplitEntity } from './waybills/waybill-split.entity';
 import { WaybillEntity } from './waybills/waybill.entity';
 import { OperationalReminderEntity } from './reminders/operational-reminder.entity';
+import { BotKnowledgeEntity } from './bot/bot-knowledge.entity';
 
 const getPositiveInteger = (value: string | undefined, fallback: number) => {
   const parsed = Number(value);
@@ -111,6 +112,7 @@ export default new DataSource({
     WaybillEntity,
     WaybillSplitEntity,
     OperationalReminderEntity,
+    BotKnowledgeEntity,
   ],
   migrations: [__filename.endsWith('.js') ? 'dist/migrations/*.js' : 'src/migrations/*.ts'],
   synchronize: false,
