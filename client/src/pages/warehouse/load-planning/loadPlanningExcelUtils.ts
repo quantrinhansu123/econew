@@ -5,8 +5,7 @@ import { resolveVietnamDistrict, resolveVietnamWard } from '../../../lib/vietnam
 import { resolveWaybillDisplayNote } from '../../../lib/waybillSpecialGoods';
 
 const cell = (value?: string | number | null) => (value == null || value === '' ? '' : value);
-const headers = ['Vị trí hàng', 'Ngày bốc', 'Mã Tỉnh', 'Quận/Huyện', 'Phường/Xã', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
-const extra = (item: unknown, key: string) => (item as Record<string, string | number | null | undefined>)[key];
+const headers = ['Vị trí hàng', 'Ngày bốc', 'Mã Tỉnh', 'Quận/Huyện', 'Phường/Xã', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'COD', 'Phải thu khi phát', 'Cước', 'Mã Bill', 'Ghi chú'];
 
 export function buildLoadPlanningExcelRows(
   board: LoadPlanningBoardResponse,
@@ -30,7 +29,8 @@ export function buildLoadPlanningExcelRows(
         cell(item.dia_chi),
         cell(item.mat_hang_note),
         splitLoadStatusLabel(item.load_status),
-        Number(extra(item, 'allocated_cod') ?? 0) || '',
+        item.allocated_cod ?? '',
+        item.allocated_collect ?? '',
         showPricing ? Number(item.allocated_freight ?? 0) || '' : '',
         cell(item.waybill_code),
         cell(resolveWaybillDisplayNote(item.note) || item.split_note),

@@ -181,6 +181,8 @@ export type InventoryColumnId =
   | 'order_status'
   | 'warehouse_intake'
   | 'delivery_processing'
+  | 'trip_progress'
+  | 'collect_amount'
   | 'billing_unit'
   | 'billing_qty_detail'
   | 'unit_price'
@@ -676,6 +678,9 @@ export function resolvePrintColumnIds(visibleColumnIds: InventoryColumnId[]): In
       .filter((col) => col.id !== 'actions')
       .map((col) => col.id),
   );
+  // Extra print fields used by the delivery task list only.
+  printable.add('trip_progress');
+  printable.add('collect_amount');
   const selected = visibleColumnIds.filter(
     (id, index) => printable.has(id) && visibleColumnIds.indexOf(id) === index,
   );

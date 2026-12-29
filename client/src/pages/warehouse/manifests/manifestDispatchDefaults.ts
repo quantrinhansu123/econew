@@ -23,6 +23,9 @@ export type DispatchLink = {
     bill_cargo_description?: string | null;
     note?: string | null;
     cod_amount?: number | string | null;
+    allocated_cod?: number | string | null;
+    allocated_collect?: number | string | null;
+    collect_amount?: number | string | null;
     cost_amount?: number | string | null;
     package_count?: number | string | null;
     order_total_packages?: number | string | null;
@@ -65,6 +68,7 @@ export type DispatchFieldKey =
   | 'ngay_hoan_thanh'
   | 'ke_hoach'
   | 'cod'
+  | 'collect_amount'
   | 'lai_xe_thu_ho'
   | 'bc_thu_ho'
   | 'ma_bill'
@@ -197,7 +201,7 @@ export function resolveDispatchDefault(link: DispatchLink, key: DispatchFieldKey
     case 'dv':
       return resolveDispatchService(waybill);
     case 'mat_hang':
-      return resolveGoodsContent(waybill) || blank(waybill?.waybill_code);
+      return resolveGoodsContent(waybill) || '—';
     case 'bill_cargo_description':
       return blank(waybill?.bill_cargo_description) || resolveGoodsContent(waybill);
     case 'noi_tra':
@@ -219,7 +223,11 @@ export function resolveDispatchDefault(link: DispatchLink, key: DispatchFieldKey
     case 'ghi_chu_bill':
       return resolveWaybillDisplayNote(waybill?.note);
     case 'cod':
-      return blank(waybill?.cod_amount);
+      return blank(waybill?.allocated_cod ?? waybill?.cod_amount);
+    case 'collect_amount':
+      return blank(waybill?.allocated_collect ?? waybill?.collect_amount);
+    case 'qd':
+      return blank(waybill?.volumetric_weight);
     case 'kg':
       return blank(waybill?.weight);
     case 'm3':
@@ -239,6 +247,7 @@ export function getDispatchCellValue(
     const actual = resolveManifestLoadedCargo(link, rows[rowKey]);
     if (actual !== undefined) return actual;
   }
+  if (key === 'cod' || key === 'collect_amount') return resolveDispatchDefault(link, key);
   if (key === 'bill_cargo_description' || key === 'ngay_boc' || key === 'dv' || key === 'noi_tra' || key === 'trang_thai_giao' || key === 'ngay_hoan_thanh') {
     return resolveDispatchDefault(link, key);
   }
@@ -266,6 +275,7 @@ export function computeDispatchTotals(
 ) {
   let soLuong = 0;
   let cod = 0;
+  let collect = 0;
   let kg = 0;
   let m3 = 0;
   const units = new Set<string>();
@@ -274,7 +284,8 @@ export function computeDispatchTotals(
     const rowKey = rowKeyFn(link);
     const qty = Number(getDispatchCellValue(rows, link, rowKey, 'so_luong')) || 0;
     const unit = getDispatchCellValue(rows, link, rowKey, 'loai').trim() || 'kiện';
-    const codRaw = getDispatchCellValue(rows, link, rowKey, 'cod').replace(/\./g, '').replace(/,/g, '');
+    const codRaw = getDispatchCellValue(rows, link, rowKey, 'cod');
+    collect += Number(getDispatchCellValue(rows, link, rowKey, 'collect_amount')) || 0;
     const kgRaw = getDispatchCellValue(rows, link, rowKey, 'kg');
     const m3Raw = getDispatchCellValue(rows, link, rowKey, 'm3');
 
@@ -286,5 +297,5 @@ export function computeDispatchTotals(
   }
 
   const unitLabel = units.size === 1 ? Array.from(units)[0] : 'kiện';
-  return { soLuong, cod, kg, m3: Number(m3.toFixed(2)), unitLabel };
+  return { soLuong, cod, collect, kg, m3: Number(m3.toFixed(2)), unitLabel };
 }

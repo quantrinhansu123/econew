@@ -5,11 +5,15 @@ type Filters = Record<string, unknown>;
 
 // Use differences of rounded cumulative amounts so the final VND reconciles
 // even for uneven splits. One run gets the bill in full if it is the only assignee.
-function allocatedCollection(amount: string) {
-  return `coalesce(sum(
+export function allocatedTaskAmount(amount: string) {
+  return `(
     round((${amount})::numeric * (al.prior + a.package_count) / nullif(al.assigned_count, 0)) -
     round((${amount})::numeric * al.prior / nullif(al.assigned_count, 0))
-  ), 0)`;
+  )`;
+}
+
+function allocatedCollection(amount: string) {
+  return `coalesce(sum(${allocatedTaskAmount(amount)}), 0)`;
 }
 
 export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:boolean, revenue:boolean, collections = revenue) {

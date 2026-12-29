@@ -8,6 +8,10 @@ export interface DeliveryTaskPageRow {
   waybill_id: string | null;
   split_id: string | null;
   task_state: WaybillStatus | null;
+  assigned_count?: string;
+  assigned_prior?: string;
+  assigned_packages?: number;
+  split_prior?: string;
 }
 
 export function buildDeliveryTaskPageQuery(
@@ -69,13 +73,26 @@ export function buildDeliveryTaskPageQuery(
     matching_tasks AS (
       SELECT * FROM tasks WHERE cardinality(${statuses}::text[]) = 0 OR task_state = ANY(${statuses}::text[])
     )
-    SELECT totals.total, page.waybill_id, page.split_id, page.task_state
+    SELECT totals.total, page.waybill_id, page.split_id, page.task_state,
+      allocation.assigned_count, allocation.assigned_prior, allocation.assigned_packages,
+      (SELECT sum(prev.package_count) FROM waybill_splits prev JOIN waybill_splits cur ON cur.id=page.split_id
+       WHERE prev.waybill_id=page.waybill_id AND (prev.trip_id,prev.id)<(cur.trip_id,cur.id)) AS split_prior
     FROM (SELECT COUNT(*) AS total FROM matching_tasks) totals
     LEFT JOIN LATERAL (
       SELECT * FROM matching_tasks
       ORDER BY created_at DESC, waybill_id DESC, loading_position ASC NULLS LAST, split_id ASC
       LIMIT ${pageLimit} OFFSET ${pageOffset}
     ) page ON true
+    LEFT JOIN LATERAL (
+      SELECT * FROM (
+        SELECT a.id, a.split_id, a.package_count AS assigned_packages,
+          sum(a.package_count) OVER () AS assigned_count,
+          sum(a.package_count) OVER (ORDER BY a.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS assigned_prior
+        FROM delivery_run_tasks a JOIN delivery_runs dr ON dr.id=a.run_id
+        WHERE a.waybill_id=page.waybill_id AND a.released_at IS NULL AND dr.deleted_at IS NULL
+      ) assigned WHERE assigned.split_id IS NOT DISTINCT FROM page.split_id
+      ORDER BY assigned.id DESC LIMIT 1
+    ) allocation ON true
     ORDER BY page.created_at DESC, page.waybill_id DESC, page.loading_position ASC NULLS LAST, page.split_id ASC
   `;
   return [sql, parameters];

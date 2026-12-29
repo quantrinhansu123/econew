@@ -287,3 +287,11 @@ describe('buildWaybillPrintData receiver fields', () => {
     expect(data.tongPhaiThuPhat).toBe('500,000');
   });
 });
+
+it('uses the reconciled bill amount for collection when legacy note pricing is stale', () => {
+  const data = buildWaybillPrintData(waybill({
+    cod_amount: 63848000, collect_amount: 65848000, payment_type: 'CC', note: 'cuoc_chinh=4000000',
+  }));
+  expect(data.thuHo).toBe('63,848,000');
+  expect(data.tongPhaiThuPhat).toBe('65,848,000');
+});

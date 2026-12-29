@@ -89,8 +89,9 @@ function renderDispatchCell(id: DispatchPrintColumnId, row: DispatchPrintRow): R
       return <td className={`${def.cssClass} col-center`}>{row.ngayHoanThanh}</td>;
     case 'keHoach':
       return <td className={def.cssClass}>{row.keHoach}</td>;
+    case 'phaiThuKhiPhat':
     case 'tangHaThuKhach':
-      return <td className={`${def.cssClass} col-right`}>{row.tangHaThuKhach}</td>;
+      return <td className={`${def.cssClass} col-right`}>{row[id]}</td>;
     case 'cuoc':
       return <td className={`${def.cssClass} col-right`}>{row.cuoc}</td>;
     case 'laiXeThuHo':
@@ -180,10 +181,10 @@ function renderFooterCells(
       );
       return;
     }
-    if (id === 'tangHaThuKhach') {
+    if (id === 'tangHaThuKhach' || id === 'phaiThuKhiPhat') {
       cells.push(
         <td key={id} className={`${def.cssClass} col-right font-bold`}>
-          {totals.tangHaThuKhach ? formatDispatchMoney(totals.tangHaThuKhach) : ''}
+          {formatDispatchMoney(totals[id])}
         </td>,
       );
       return;

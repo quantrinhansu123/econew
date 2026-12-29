@@ -21,6 +21,7 @@ export interface DispatchPrintRow {
   ngayHoanThanh: string;
   keHoach: string;
   tangHaThuKhach: string;
+  phaiThuKhiPhat?: string;
   cuoc: string;
   laiXeThuHo: string;
   bcThuHo: string;
@@ -39,6 +40,7 @@ export interface DispatchPrintRow {
 export interface DispatchPrintTotals {
   soLuong: number;
   tangHaThuKhach: number;
+  phaiThuKhiPhat?: number;
   cuoc: number;
   kg: number;
   m3: number;
@@ -82,6 +84,7 @@ export function buildEmptyDispatchRow(position: number): DispatchPrintRow {
     ngayHoanThanh: '',
     keHoach: '',
     tangHaThuKhach: '',
+    phaiThuKhiPhat: '',
     cuoc: '',
     laiXeThuHo: '',
     bcThuHo: '',

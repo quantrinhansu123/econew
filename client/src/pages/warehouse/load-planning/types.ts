@@ -124,6 +124,7 @@ export interface LoadPlanningBoardItem {
   the_tich_m3?: number | null;
   allocated_freight?: number;
   allocated_cod?: number | null;
+  allocated_collect?: number | null;
   receiver_phone?: string | null;
   note?: string | null;
   split_note?: string | null;

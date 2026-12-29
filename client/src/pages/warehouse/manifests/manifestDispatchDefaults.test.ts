@@ -59,3 +59,11 @@ describe('manifest dispatch bill-backed columns', () => {
     expect(getDispatchCellValue(saved, row, '2', 'ngay_hoan_thanh')).toBe('18/08');
   });
 });
+
+it('takes COD and payment due from the allocation including zero, never from stale manual fields', () => {
+  const saved = { '12': { cod: '1000', collect_amount: '9000' } };
+  const row = link({ id: 12, cod_amount: '63848000', collect_amount: 65848000, allocated_cod: 0, allocated_collect: 2000000 });
+  expect(getDispatchCellValue(saved, row, '12', 'cod')).toBe('0');
+  expect(getDispatchCellValue(saved, row, '12', 'collect_amount')).toBe('2000000');
+  expect(getDispatchCellValue(saved, link({ id: 12 }), '12', 'collect_amount')).toBe('');
+});

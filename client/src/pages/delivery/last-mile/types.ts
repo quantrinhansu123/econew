@@ -29,6 +29,7 @@ export interface TripSummary {
   end_hub_id?: string | number | null;
   departure_time?: string | null;
   arrival_time?: string | null;
+  expected_arrival_time?: string | null;
   fuel_actual?: number | string | null;
   fuel_cost?: number | string | null;
   other_costs?: number | string | null;
@@ -58,6 +59,13 @@ export interface LastMileWaybill {
   the_tich_m3?: number | string | null;
   package_count?: number | string | null;
   cod_amount?: number | string | null;
+  allocated_cod?: number | null;
+  collect_amount?: number | null;
+  allocated_collect?: number | null;
+  delivery_time?: string | null;
+  expected_arrival_at?: string | null;
+  trip_status?: string | null;
+  noi_den?: string | null;
   freight_amount?: number | string | null;
   note?: string | null;
   noi_dung?: string | null;

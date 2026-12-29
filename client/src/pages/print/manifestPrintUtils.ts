@@ -52,9 +52,8 @@ function mapLinkToRow(link: ManifestLink, index: number, showPricing: boolean): 
   const fields = mergedFields(link);
 
   const bcThuHoRaw = dispatchValue(fields, 'bc_thu_ho').replace(/\./g, '');
-  const codRaw = dispatchValue(fields, 'cod').replace(/\./g, '') || dispatchValue(fields, 'lai_xe_thu_ho').replace(/\./g, '');
   const freight = Number(waybill?.cost_amount ?? (bcThuHoRaw ? Number(bcThuHoRaw) : 0));
-  const cod = Number(codRaw || waybill?.cod_amount || 0);
+  const cod = Number(waybill?.allocated_cod ?? waybill?.cod_amount ?? 0);
 
   const receiverAddress = fieldOrDefault(link, 'dia_chi', fields);
   const phone = parseReceiverPhone(waybill?.receiver_info, waybill?.receiver_phone);
@@ -80,6 +79,7 @@ function mapLinkToRow(link: ManifestLink, index: number, showPricing: boolean): 
     ngayHoanThanh: resolveDispatchDefault(link, 'ngay_hoan_thanh'),
     keHoach: dispatchValue(fields, 'ke_hoach'),
     tangHaThuKhach: formatDispatchMoney(cod),
+    phaiThuKhiPhat: formatDispatchMoney(waybill?.allocated_collect ?? waybill?.collect_amount),
     cuoc: showPricing ? formatDispatchMoney(freight) : '',
     laiXeThuHo: dispatchValue(fields, 'lai_xe_thu_ho'),
     bcThuHo: dispatchValue(fields, 'bc_thu_ho'),
@@ -99,6 +99,7 @@ function buildGroupTotals(rows: DispatchPrintRow[], showPricing: boolean) {
   return rows.reduce(
     (acc, row) => ({
       soLuong: acc.soLuong + (Number(row.soLuong) || 0),
+      phaiThuKhiPhat: acc.phaiThuKhiPhat + Number((row.phaiThuKhiPhat || '').replace(/[.,]/g, '')),
       tangHaThuKhach:
         acc.tangHaThuKhach + Number(String(row.tangHaThuKhach).replace(/\./g, '').replace(/,/g, '') || 0),
       cuoc:
@@ -106,7 +107,7 @@ function buildGroupTotals(rows: DispatchPrintRow[], showPricing: boolean) {
       kg: acc.kg + (Number(row.kg) || 0),
       m3: acc.m3 + (Number(row.m3) || 0),
     }),
-    { soLuong: 0, tangHaThuKhach: 0, cuoc: 0, kg: 0, m3: 0 },
+    { soLuong: 0, tangHaThuKhach: 0, phaiThuKhiPhat: 0, cuoc: 0, kg: 0, m3: 0 },
   );
 }
 

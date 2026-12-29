@@ -694,3 +694,26 @@
     line-height: 1.08 !important;
   }
 }
+
+.manifest-dispatch-print-header[data-run] .manifest-dispatch-print-meta-item {
+  min-height: 0;
+  padding: 2px 4px;
+  gap: 0;
+  line-height: 1.1;
+}
+.manifest-dispatch-print-header[data-run] .manifest-dispatch-print-qr-item {
+  display: grid;
+  grid-template-columns: auto 13mm;
+  align-content: center;
+}
+.manifest-dispatch-print-header[data-run] .manifest-dispatch-print-qr {
+  grid-area: 1 / 2 / 3;
+}
+.manifest-dispatch-print-note {
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 9pt;
+  line-height: 1.25;
+  padding: 3px 4px 0;
+}

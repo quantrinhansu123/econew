@@ -64,6 +64,7 @@ export interface WaybillDetail {
   cost_amount?: number | string | null;
   freight_amount?: number | string | null;
   cc_amount?: number | string | null;
+  collect_amount?: number | string | null;
   cod_amount?: number | string | null;
   note?: string | null;
   notes?: string | null;

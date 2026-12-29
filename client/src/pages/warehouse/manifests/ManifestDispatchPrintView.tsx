@@ -31,7 +31,9 @@ export default function ManifestDispatchPrintView({ manifest, links, rows, visib
   const licensePlate = trip?.manual_license_plate?.trim() || trip?.truck?.bks?.trim() || trip?.truck?.license_plate?.trim() || '—';
   const carrier = trip?.vendor?.name || trip?.vendor?.code || trip?.truck?.vendor?.name || trip?.truck?.nha_xe || trip?.carrier_label?.trim() || trip?.driver_name || '—';
   const manifestCode = manifestPrintCode(manifest);
-  const manifestScanUrl = buildManifestScanUrl(manifest.id);
+  const manifestScanUrl = manifest.delivery_run_id
+    ? (typeof window !== 'undefined' ? window.location.origin : '') + '/delivery/hcm-runs?run=' + encodeURIComponent(manifest.delivery_run_id)
+    : buildManifestScanUrl(manifest.id);
   const manifestQrUrl = buildQrCodeUrl(manifestScanUrl);
   const originHub = hubLabel(manifest.origin_hub, manifest.origin_hub_id);
   const destinationHub = hubLabel(destinationHubOverride ?? manifest.dest_hub, destinationHubId ?? manifest.dest_hub_id);
@@ -50,25 +52,25 @@ export default function ManifestDispatchPrintView({ manifest, links, rows, visib
 
   return (
     <div className="inventory-stock-sheet manifest-dispatch-sheet">
-      <header className="manifest-dispatch-print-header">
+      <header className="manifest-dispatch-print-header" data-run={manifest.delivery_run_id}>
         <h1 className="manifest-dispatch-print-title">BẢNG KÊ PHÁT HÀNG ECO</h1>
         <div className="manifest-dispatch-print-meta-grid" aria-label="Thông tin bảng kê">
           <div className="manifest-dispatch-print-meta-item manifest-dispatch-print-hub-item">
             <span className="manifest-dispatch-print-meta-label">HUB đi</span>
             <span className="manifest-dispatch-print-meta-value">{originHub}</span>
-            <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {originHubPhone}</span>
+            {(!manifest.delivery_run_id || originHubPhone !== '—') && <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {originHubPhone}</span>}
           </div>
           <div className="manifest-dispatch-print-meta-item manifest-dispatch-print-hub-item">
             <span className="manifest-dispatch-print-meta-label">HUB đến</span>
             <span className="manifest-dispatch-print-meta-value">{destinationHub}</span>
-            <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {destinationHubPhone}</span>
-            <span className="manifest-dispatch-print-meta-detail">Dự kiến đến: {hubExpectedArrivalLabel}</span>
+            {(!manifest.delivery_run_id || destinationHubPhone !== '—') && <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {destinationHubPhone}</span>}
+            {(!manifest.delivery_run_id || hubExpectedArrivalLabel !== '—') && <span className="manifest-dispatch-print-meta-detail">Dự kiến đến: {hubExpectedArrivalLabel}</span>}
           </div>
           <div className="manifest-dispatch-print-meta-item manifest-dispatch-print-trip-item">
             <span className="manifest-dispatch-print-meta-label">Biển số xe</span>
             <span className="manifest-dispatch-print-meta-value">{licensePlate}</span>
             <span className="manifest-dispatch-print-meta-detail">NCC / Tài xế: {carrier}</span>
-            <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {driverPhone}</span>
+            {(!manifest.delivery_run_id || driverPhone !== '—') && <span className="manifest-dispatch-print-meta-detail manifest-dispatch-phone">SĐT: {driverPhone}</span>}
             <span className="manifest-dispatch-print-meta-detail">Khởi hành: {departureDate}</span>
           </div>
           <div className="manifest-dispatch-print-meta-item manifest-dispatch-print-qr-item">
@@ -77,6 +79,7 @@ export default function ManifestDispatchPrintView({ manifest, links, rows, visib
             <span className="manifest-dispatch-print-meta-detail">{manifestCode}</span>
           </div>
         </div>
+        {manifest.manifest_note && <div className="manifest-dispatch-print-note"><strong>Ghi chú bảng kê: </strong>{manifest.manifest_note}</div>}
       </header>
 
       <div className="manifest-dispatch-sheet-scroll">

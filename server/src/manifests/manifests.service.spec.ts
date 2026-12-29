@@ -261,6 +261,19 @@ describe('ManifestsService', () => {
     expect(qb.andWhere).toHaveBeenCalledWith('1 = 0');
   });
 
+  it('uses the bill and all its trips for amounts, including the rounding remainder', async () => {
+    manifestsRepo.findOne.mockResolvedValue(draftManifest({
+      trips: [{ id: '5', status: TripStatus.ARRIVED }],
+      manifest_waybills: [{ manifest_id: '10', waybill_id: '100', dispatch_fields: { cod: '9000' },
+        waybill: waybill({ package_count: 3, cod_amount: '100', cc_amount: '51', payment_type: 'CC' }) }],
+    }));
+    splitsRepo.find.mockResolvedValue(['4', '5', '6'].map(id => ({
+      id, waybill_id: '100', trip_id: id, package_count: 1,
+    })));
+    const result = await service.findOne('10', manager);
+    expect(result.manifest_waybills[0].waybill).toMatchObject({ allocated_cod: 34, allocated_collect: 51 });
+  });
+
   it('findOne hiển thị đúng số kiện thực nằm trên chuyến cũ', async () => {
     manifestsRepo.findOne.mockResolvedValue(draftManifest({
       trips: [{ id: '5', status: TripStatus.ARRIVED }],

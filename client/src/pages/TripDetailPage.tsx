@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Banknote, Building2, Eye, Filter, Fuel, Loader2, Package, Pencil, Plus, Printer, RotateCcw, Save, Search, Tag, Trash2, Truck as TruckIcon, X } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -34,7 +34,7 @@ const ACCOUNTANT = 16;
 const MANAGER = 32;
 const DIRECTOR = 64;
 
-type WaybillColumnId = 'loading_position' | 'waybill_code' | 'package_count' | 'sender_info' | 'receiver_info' | 'bill_cargo_description' | 'loaded_cargo_description' | 'origin_hub_id' | 'dest_hub_id' | 'current_state' | 'payment_type' | 'weight' | 'dimensions' | 'volumetric_weight' | 'actions';
+type WaybillColumnId = 'loading_position' | 'waybill_code' | 'package_count' | 'sender_info' | 'receiver_info' | 'bill_cargo_description' | 'loaded_cargo_description' | 'origin_hub_id' | 'dest_hub_id' | 'current_state' | 'payment_type' | 'allocated_cod' | 'allocated_collect' | 'weight' | 'dimensions' | 'volumetric_weight' | 'actions';
 
 type WaybillColumn = { id: WaybillColumnId; label: string; className?: string; required?: boolean };
 
@@ -50,6 +50,8 @@ const waybillHeaders: WaybillColumn[] = [
   { id: 'dest_hub_id', label: 'Hub đến' },
   { id: 'current_state', label: 'Trạng thái' },
   { id: 'payment_type', label: 'Thanh toán' },
+  { id: 'allocated_cod', label: 'COD', className: 'text-right' },
+  { id: 'allocated_collect', label: 'Phải thu khi phát', className: 'text-right' },
   { id: 'weight', label: 'Cân nặng' },
   { id: 'dimensions', label: 'Kích thước' },
   { id: 'volumetric_weight', label: 'TL quy đổi' },
@@ -58,7 +60,7 @@ const waybillHeaders: WaybillColumn[] = [
 
 const WAYBILL_COLUMN_STORAGE_KEY = 'eco_trip_waybill_visible_columns_v1';
 const waybillHeaderById = new Map(waybillHeaders.map((header) => [header.id, header]));
-const defaultWaybillColumns = waybillHeaders.filter(({ id }) => id !== 'bill_cargo_description').map(({ id }) => id);
+const defaultWaybillColumns = waybillHeaders.filter(({ id }) => !['bill_cargo_description', 'allocated_cod', 'allocated_collect'].includes(id)).map(({ id }) => id);
 
 function loadWaybillColumns(): WaybillColumnId[] {
   try {
@@ -159,29 +161,37 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
   const [expenseView, setExpenseView] = useState<'trip' | 'manifest' | null>(null);
   const [filters, setFilters] = useState<WaybillFilters>({ keyword: '', current_state: [], origin_hub_id: [], dest_hub_id: [], payment_type: [], page: 1, limit: 10 });
 
-  const loadTrip = async () => {
+  const fetchTrip = useCallback((signal?: AbortSignal) => {
     if (!id) return;
-    setIsLoading(true); setError('');
-    try {
-      const [tripPayload, hubsPayload] = await Promise.all([apiRequest<Trip>(`/trips/${id}`), apiRequest<ListResponse<HubSummary> | HubSummary[]>('/hubs/active').catch(() => [])]);
+    return Promise.all([apiRequest<Trip>(`/trips/${id}`, { signal }), apiRequest<ListResponse<HubSummary> | HubSummary[]>('/hubs/active', { signal }).catch(() => [])]).then(async ([tripPayload, hubsPayload]) => {
+      if (signal?.aborted) return;
+      const [manifestPayload, truckPayload] = await Promise.all([
+        tripPayload.manifest_id ? apiRequest<ManifestDetail>(`/manifests/${tripPayload.manifest_id}`, { signal }).catch(() => null) : Promise.resolve(null),
+        tripPayload.truck_id ? apiRequest<TruckSummary>(`/trucks/${tripPayload.truck_id}`, { signal }).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (signal?.aborted) return;
       setTrip(tripPayload);
       setHubs(normalizeList(hubsPayload, 'hubs'));
-      const [manifestPayload, truckPayload] = await Promise.all([
-        tripPayload.manifest_id ? apiRequest<ManifestDetail>(`/manifests/${tripPayload.manifest_id}`).catch(() => null) : Promise.resolve(null),
-        tripPayload.truck_id ? apiRequest<TruckSummary>(`/trucks/${tripPayload.truck_id}`).catch(() => null) : Promise.resolve(null),
-      ]);
       setManifest(manifestPayload);
       setTruck(truckPayload);
-    } catch (fetchError) {
+      setError('');
+    }).catch((fetchError: unknown) => {
+      if (signal?.aborted) return;
       setError(fetchError instanceof ApiError ? fetchError.message : 'Không tải được chi tiết chuyến xe.');
-    } finally { setIsLoading(false); }
-  };
+    }).finally(() => { if (!signal?.aborted) setIsLoading(false); });
+  }, [id]);
 
-  useEffect(() => { void loadTrip(); }, [id]);
+  function loadTrip() {
+    setIsLoading(true);
+    setError('');
+    return fetchTrip();
+  }
 
   useEffect(() => {
-    if (isAddWaybillsOpen && manifest) void fetchWaybillChoices();
-  }, [isAddWaybillsOpen, manifest?.id, addWaybillsForm.keyword, addWaybillsForm.page, addWaybillsForm.limit]);
+    const controller = new AbortController();
+    void fetchTrip(controller.signal);
+    return () => controller.abort();
+  }, [fetchTrip]);
 
   const allManifestWaybills = useMemo(() => {
     const links = manifest?.manifest_waybills?.length
@@ -205,7 +215,8 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
     return [...raw].sort(compareLoadingPosition);
   }, [manifest]);
 
-  const visibleWaybillHeaders = waybillColumnIds.map(id => waybillHeaderById.get(id)!);
+  const availableHeaders = waybillHeaders.filter(header => canUpdateCosts || !['allocated_cod', 'allocated_collect'].includes(header.id));
+  const visibleWaybillHeaders = waybillColumnIds.map(id => waybillHeaderById.get(id)!).filter(header => availableHeaders.includes(header));
 
   function updateWaybillColumns(ids: WaybillColumnId[]) {
     setWaybillColumnIds(ids);
@@ -272,6 +283,7 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
     setAddWaybillsForm({ keyword: '', page: 1, limit: 200 });
     setAddWaybillsError('');
     setWaybillChoices([]);
+    setIsWaybillLoading(true);
     setWaybillTotal(0);
     setIsAddWaybillsOpen(true);
   }
@@ -329,47 +341,52 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
       setActionError(submitError instanceof ApiError ? submitError.message : 'Không lưu được bảng kê.');
     } finally { setIsSubmitting(false); }
   }
-  async function fetchWaybillChoices() {
-    if (!manifest) return;
-    setIsWaybillLoading(true); setAddWaybillsError('');
-    try {
-      const query = buildInventoryTripLinesQuery({
-        page: addWaybillsForm.page,
-        limit: addWaybillsForm.limit,
-        keyword: addWaybillsForm.keyword,
-        ma_kh: '',
-        statuses: [],
-        orderStatusGroups: [],
-        noiDenKeyword: '',
-        billingUnits: [],
-        customerPaymentStatuses: [],
-        originHubIds: [],
-        destHubIds: [],
-        paymentTypes: [],
-        priorities: [],
-        receivedFrom: '',
-        receivedTo: '',
-      }, { onlyIncompleteSplit: true, listScope: 'all_inventory' });
-      const response = await apiRequest<{
-        items?: WaybillInventoryItem[];
-        data?: WaybillInventoryItem[];
-        waybills?: WaybillInventoryItem[];
-        total?: number;
-        meta?: { total?: number; total_lines?: number; total_waybills?: number };
-      } | WaybillInventoryItem[]>(`/waybills/inventory/trip-lines?${query}`);
+  useEffect(() => {
+    if (!isAddWaybillsOpen || !manifest) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const query = buildInventoryTripLinesQuery({
+      page: addWaybillsForm.page,
+      limit: addWaybillsForm.limit,
+      keyword: addWaybillsForm.keyword,
+      ma_kh: '',
+      statuses: [],
+      orderStatusGroups: [],
+      noiDenKeyword: '',
+      billingUnits: [],
+      customerPaymentStatuses: [],
+      originHubIds: [],
+      destHubIds: [],
+      paymentTypes: [],
+      priorities: [],
+      receivedFrom: '',
+      receivedTo: '',
+    }, { onlyIncompleteSplit: true, listScope: 'all_inventory' });
+    void apiRequest<{
+      items?: WaybillInventoryItem[];
+      data?: WaybillInventoryItem[];
+      waybills?: WaybillInventoryItem[];
+      total?: number;
+      meta?: { total?: number; total_lines?: number; total_waybills?: number };
+    } | WaybillInventoryItem[]>(`/waybills/inventory/trip-lines?${query}`, { signal }).then((response) => {
+      if (signal.aborted) return;
       const raw = Array.isArray(response) ? response : response.items || response.data || response.waybills || [];
       const existingIds = new Set(allManifestWaybills.map((waybill) => String(waybill.id ?? '')).filter(Boolean));
       const list = filterManifestAddableInventoryRows(raw.filter(isIncompleteSplitRow), {
         manifestId: String(manifest.id),
         existingWaybillIds: existingIds,
       });
+      setAddWaybillsError('');
       setWaybillChoices(list);
       setWaybillTotal(Array.isArray(response) ? list.length : response.meta?.total_waybills ?? response.meta?.total_lines ?? response.meta?.total ?? response.total ?? list.length);
-    } catch (fetchError) {
+    }).catch((fetchError: unknown) => {
+      if (signal.aborted) return;
       setAddWaybillsError(fetchError instanceof ApiError ? fetchError.message : 'Không tải được danh sách đơn tồn.');
       setWaybillChoices([]); setWaybillTotal(0);
-    } finally { setIsWaybillLoading(false); }
-  }
+    }).finally(() => { if (!signal.aborted) setIsWaybillLoading(false); });
+    return () => controller.abort();
+  }, [isAddWaybillsOpen, manifest, addWaybillsForm, allManifestWaybills]);
+
   async function submitAddWaybills(items: ManifestAddSubmitItem[]) {
     if (!manifest || !items.length) return;
     setIsSubmitting(true); setAddWaybillsError('');
@@ -473,8 +490,8 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
             {activeFilterCount > 0 && <div className="order-last basis-full md:order-none md:basis-auto"><button onClick={clearFilters} className="h-9 rounded-lg border border-red-200 bg-red-50 px-3 text-[13px] font-bold text-red-500 transition-colors hover:bg-red-100 md:h-10">× Xóa {activeFilterCount} bộ lọc</button></div>}
             <div className="hidden flex-1 md:block" />
             {manifest && <ColumnVisibilityDropdown
-              options={waybillHeaders}
-              value={waybillColumnIds}
+              options={availableHeaders}
+              value={visibleWaybillHeaders.map(header => header.id)}
               onChange={updateWaybillColumns}
               heading="Cột hiển thị"
               title="Chọn cột hiển thị trên chi tiết chuyến"
@@ -533,7 +550,7 @@ export default function TripDetailPage({ tripId, onClose }: { tripId?: string; o
       <TripTruckDetailDialog truck={detailTruck} onClose={() => setDetailTruck(null)} />
       <EditTripScheduleDialog trip={scheduleTrip} formState={scheduleForm} isSubmitting={isSubmitting} error={actionError} onDepartureChange={(value) => setScheduleForm(prev => ({ ...prev, departure_time: value }))} onRouteStopChange={(hubId, value) => setScheduleForm(prev => ({ ...prev, route_stops: prev.route_stops.map(stop => stop.hub_id === hubId ? { ...stop, expected_arrival_at: value } : stop) }))} onClose={() => setScheduleTrip(null)} onSubmit={submitSchedule} />
       {transportTrip && <EditTripTransportDialog trip={transportTrip} currentTruck={truck} onClose={() => setTransportTrip(null)} onSaved={() => { setTransportTrip(null); void loadTrip(); }} />}
-      <AddWaybillsToManifestDialog isOpen={isAddWaybillsOpen} isClosing={false} isLoading={isWaybillLoading} isSubmitting={isSubmitting} error={addWaybillsError} originHubLabel={manifest?.origin_hub?.code || manifest?.origin_hub?.name || '—'} manifest={manifest as LoadPlanningManifest | null} waybills={waybillChoices} total={waybillTotal} formState={addWaybillsForm} onChange={patch => setAddWaybillsForm(prev => ({ ...prev, ...patch }))} onClose={() => setIsAddWaybillsOpen(false)} onSubmit={submitAddWaybills} />
+      <AddWaybillsToManifestDialog isOpen={isAddWaybillsOpen} isClosing={false} isLoading={isWaybillLoading} isSubmitting={isSubmitting} error={addWaybillsError} originHubLabel={manifest?.origin_hub?.code || manifest?.origin_hub?.name || '—'} manifest={manifest as LoadPlanningManifest | null} waybills={waybillChoices} total={waybillTotal} formState={addWaybillsForm} onChange={patch => { setIsWaybillLoading(true); setAddWaybillsForm(prev => ({ ...prev, ...patch })); }} onClose={() => setIsAddWaybillsOpen(false)} onSubmit={submitAddWaybills} />
       {expenseView && trip && <div className="fixed inset-0 z-[9999] flex flex-col bg-background p-3 sm:p-5">
         <button type="button" onClick={() => { setExpenseView(null); void loadTrip(); }} className="mb-3 inline-flex h-10 shrink-0 items-center gap-2 self-start rounded-lg border border-border bg-white px-3 text-[13px] font-bold hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={16} />Quay lại chuyến #{trip.id}</button>
         <div className="min-h-0 flex-1 overflow-auto">
@@ -640,6 +657,8 @@ function getWaybillCells(waybill: WaybillSummary, hubs: HubSummary[], edit: {
     origin_hub_id: <HubBadge hubs={hubs} id={waybill.origin_hub_id} />,
     dest_hub_id: <HubBadge hubs={hubs} id={waybill.dest_hub_id} />,
     current_state: <WaybillStatusBadge status={waybill.current_state} />,
+    allocated_cod: <span className="whitespace-nowrap font-semibold tabular-nums">{formatMoney(waybill.allocated_cod)}</span>,
+    allocated_collect: <span className="whitespace-nowrap font-bold tabular-nums">{formatMoney(waybill.allocated_collect)}</span>,
     payment_type: <PaymentBadge value={waybill.payment_type} />,
     weight: formatNumber(waybill.weight, ' kg'),
     dimensions: `${formatNumber(waybill.length)} × ${formatNumber(waybill.width)} × ${formatNumber(waybill.height)}`,

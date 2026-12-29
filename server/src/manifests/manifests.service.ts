@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, EntityManager, In, IsNull, Repository } from 'typeorm';
 import { clampPaginationLimit } from '../common/pagination';
-import { Roles, isManager } from '../common/roles';
+import { allocatedAmount, collectionDue } from '../finance/cod-collection-sql';
+import { Roles, hasRole, isManager } from '../common/roles';
 import { getAssignedHubIds } from '../common/user-hub-scope';
 import { WaybillState, TripStatus } from '../common/enums';
 import { HubEntity } from '../hubs/hub.entity';
@@ -105,6 +106,22 @@ export class ManifestsService {
     this.assertManifestAccess(manifest, currentUser);
     await this.enrichTransportSummaries([manifest]);
     await this.enrichCargoSummaries([manifest]);
+    const collections = isManager(currentUser.role_mask) || hasRole(currentUser.role_mask, Roles.ACCOUNTANT);
+    for (const link of manifest.manifest_waybills ?? []) {
+      const bill = link.waybill as WaybillRecord;
+      if (!bill) continue;
+      const packages = Math.max(1, Number(bill.package_count) || 1);
+      const count = Number(link.dispatch_fields?.so_luong) || packages;
+      const prior = Number(bill.prior_packages) || 0;
+      delete bill.prior_packages;
+      bill.allocated_cod = allocatedAmount(Number(bill.cod_amount) || 0, count, packages, prior);
+      if (collections) bill.allocated_collect = allocatedAmount(collectionDue(bill), count, packages, prior);
+      if (!isManager(currentUser.role_mask)) {
+        Reflect.deleteProperty(bill, 'cost_amount');
+        Reflect.deleteProperty(bill, 'freight_amount');
+        Reflect.deleteProperty(bill, 'cc_amount');
+      }
+    }
     return manifest;
   }
 
@@ -535,7 +552,8 @@ export class ManifestsService {
       receiver_info: waybill.receiver_info,
       weight: waybill.weight,
       payment_type: waybill.payment_type,
-      cod_amount: waybill.cod_amount ?? 0,
+      cod_amount: waybill.allocated_cod ?? waybill.cod_amount ?? 0,
+      collect_amount: waybill.allocated_collect,
       package_count: waybill.package_count ?? 1,
     }));
     return {
@@ -550,7 +568,7 @@ export class ManifestsService {
       closed_at: manifest.closed_at,
       total_waybills: manifest.total_waybills ?? waybills.length,
       total_weight: manifest.total_weight ?? waybills.reduce((sum, waybill) => sum + Number(waybill.weight ?? 0), 0),
-      total_cod_amount: manifest.total_cod_amount ?? waybills.reduce((sum, waybill) => sum + Number(waybill.cod_amount ?? 0), 0),
+      total_cod_amount: waybills.reduce((sum, waybill) => sum + Number(waybill.cod_amount ?? 0), 0),
     };
   }
 
@@ -581,10 +599,20 @@ export class ManifestsService {
     const waybillIds = links.map((link: ManifestWaybillEntity) => String(link.waybill_id)).filter(Boolean);
     if (!tripId || !waybillIds.length) return;
 
-    const tripSplits = await this.waybillSplitsRepository.find({
+    const siblings = await this.waybillSplitsRepository.find({
       select: { id: true, waybill_id: true, trip_id: true, package_count: true, expected_arrival_at: true, cargo_items: true },
-      where: { trip_id: String(tripId), waybill_id: In(waybillIds) } as any,
+      where: { waybill_id: In(waybillIds) },
+      order: { trip_id: 'ASC', id: 'ASC' },
     });
+    // Include earlier trips for rounding even when only one manifest is printed.
+    const priorPackages = new Map<string, number>();
+    for (const split of siblings) {
+      if (String(split.trip_id) === String(tripId)) break;
+      if (split.trip_id == null) continue;
+      const id = String(split.waybill_id);
+      priorPackages.set(id, (priorPackages.get(id) ?? 0) + Number(split.package_count));
+    }
+    const tripSplits = siblings.filter(split => String(split.trip_id) === String(tripId));
     const splitsByWaybill = new Map<string, WaybillSplitEntity[]>();
     const packageCounts = tripSplits.reduce((map, split) => {
       const waybillId = String(split.waybill_id);
@@ -609,6 +637,7 @@ export class ManifestsService {
       const expectedArrival = expectedArrivalByWaybill.get(String(link.waybill_id));
       if (packageCount == null && !expectedArrival) return;
       const waybill = (link as ManifestWaybillEntity & { waybill?: WaybillRecord }).waybill;
+      if (waybill) waybill.prior_packages = priorPackages.get(String(link.waybill_id)) ?? 0;
       const totalPackages = Math.max(1, Number(waybill?.package_count ?? packageCount ?? 1));
       const ratio = Math.min(1, Number(packageCount ?? totalPackages) / totalPackages);
       const prorate = (value: unknown, precision = 2) => {

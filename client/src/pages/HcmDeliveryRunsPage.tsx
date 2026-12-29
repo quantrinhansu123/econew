@@ -1,3 +1,4 @@
+import type { LastMileWaybill } from './delivery/last-mile/types';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
@@ -52,7 +53,7 @@ interface Run {
   freight?: RunExpense | null;
 }
 
-interface RunTask {
+interface RunTask extends Partial<LastMileWaybill> {
   task_key: string;
   waybill_id: string;
   waybill_code: string;
@@ -77,7 +78,7 @@ interface RunExpense {
   journal_entry_id?: string | null;
 }
 
-interface RunDetails extends Run { tasks: RunTask[]; expenses: RunExpense[] }
+interface RunDetails extends Run { manifest_note?: string | null; tasks: RunTask[]; expenses: RunExpense[] }
 interface PaymentTarget { run: Run; expense?: RunExpense | null }
 interface Page<T> { items: T[]; has_more: boolean }
 interface HistoryPage extends Page<Run> {
@@ -102,19 +103,21 @@ const proposalOptions = { NONE:'Chưa đề nghị', ...requestStatus };
 const proposalLabels = (item:Run) => item.proposals?.map(status=>status==='NONE'?'Chưa đề nghị':requestStatus[status] || status).join(' · ') || '—';
 const canEditExpense = (expense: RunExpense) => !expense.journal_entry_id && (!expense.request_code || expense.proposal_status === 'REJECTED');
 
-function useRunData<T>(path: string | null, revision: number) {
-  const [state, setState] = useState<{ data?: T; error?: string; loading?: boolean }>({});
+function useRunData<T>(path: string | null, revision: number): { data?: T; error?: string; loading?: boolean } {
+  const [result, setResult] = useState<{ path: string; revision: number; data?: T; error?: string }>();
   useEffect(() => {
-    if (!path) { setState({}); return; }
+    if (!path) return;
     let current = true;
-    setState({ loading: true });
     void apiRequest<T>(path).then(
-      (data) => { if (current) setState({ data }); },
-      (error: unknown) => { if (current) setState({ error: error instanceof Error ? error.message : 'Không tải được dữ liệu.' }); },
+      (data) => { if (current) setResult({ path, revision, data }); },
+      (error: unknown) => {
+        if (current) setResult({ path, revision, error: error instanceof Error ? error.message : 'Không tải được dữ liệu.' });
+      },
     );
     return () => { current = false; };
   }, [path, revision]);
-  return state;
+  if (!path) return {};
+  return result?.path === path && result.revision === revision ? result : { loading: true };
 }
 
 export default function HcmDeliveryRunsPage() {
@@ -150,6 +153,8 @@ export default function HcmDeliveryRunsPage() {
   const readySection = useRef<HTMLElement>(null);
   const createSection = useRef<HTMLElement>(null);
   const [printing, setPrinting] = useState(false);
+  const [noteEdit, setNoteEdit] = useState<{ runId: string; value: string } | null>(null);
+  const noteDraft = noteEdit?.runId === runId ? noteEdit.value : null;
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -242,6 +247,8 @@ export default function HcmDeliveryRunsPage() {
 
   function selectRun(id: string, replace = false) {
     setShowReady(false);
+    setNoteEdit(null);
+    setPrinting(false);
     setLoadedSelection([]);
     setLoadedCounts({});
     setTargetRun(id);
@@ -469,16 +476,34 @@ export default function HcmDeliveryRunsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-black">HCM #{run.id} · {run.license_plate} · {run.driver_name} · {run.tasks.reduce((sum, task) => sum + task.package_count, 0)} kiện</h2>
           <div className="flex flex-wrap gap-2">
+            {manage && <button type="button" className={buttonClass} disabled={busy || noteDraft !== null} onClick={() => setNoteEdit({ runId, value: run.manifest_note ?? '' })}>
+              <Pencil size={15} /> Ghi chú bảng kê
+            </button>}
             {(manage || (finance && run.assignment_type === 'PARTNER')) && <button className={buttonClass} disabled={busy} onClick={() => setEditingRun(editingRun ? null : run)}><Pencil size={15} /> Sửa chuyến</button>}
             {canChangeTasks && selectedReleases.length > 0 && <button className={buttonClass} disabled={busy} onClick={() => releaseTasks(selectedReleases)}>Nhả {selectedReleases.length} dòng</button>}
             {canChangeTasks && <button className={buttonClass} onClick={() => { setTargetRun(run.id); showReadyTasks(); }}><Plus size={15} /> Thêm đơn vào chuyến</button>}
-            <button className={buttonClass} disabled={!run.tasks.length} onClick={() => setPrinting(true)}><Printer size={15} /> In bảng kê</button>
+            <button className={buttonClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0 || noteDraft !== null || selected.loading} onClick={() => setPrinting(true)}><Printer size={15} /> In bảng kê</button>
             {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0 || run.tasks.some((task) => ['IN_TRANSIT', 'DEPARTED'].includes(task.delivery_status ?? ''))} onClick={() => setConfirm({
               title: 'Bàn giao chuyến xe', message: `Bàn giao ${run.tasks.length} dòng hàng cho ${run.driver_name}?`,
               confirmLabel: 'Bàn giao', onConfirm: () => { setConfirm(null); return mutate(() => apiRequest(`/delivery-runs/${run.id}/handover`, { method: 'PATCH' }), 'Đã bàn giao chuyến.'); },
             })}><Truck size={15} /> Bàn giao</button>}
           </div>
         </div>
+        {manage && noteDraft !== null ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          void mutate(async () => {
+            await apiRequest(`/delivery-runs/${run.id}`, { method: 'PATCH', body: { manifest_note: noteDraft.trim() } });
+            setNoteEdit(null);
+          }, 'Đã lưu ghi chú bảng kê.');
+        }}>
+          <label className="flex-1 text-xs font-bold">Ghi chú in trên bảng kê
+            <textarea autoFocus maxLength={500} rows={2} value={noteDraft} disabled={busy}
+              onChange={(event) => setNoteEdit({ runId, value: event.target.value })} placeholder="Nhập hướng dẫn cho chuyến này…"
+              className="mt-1 block w-full min-w-56 rounded-lg border border-border px-3 py-2 text-sm font-normal focus:ring-2 focus:ring-primary/30" />
+          </label>
+          <button className={primaryClass} type="submit" disabled={busy}>Lưu ghi chú</button>
+          <button className={buttonClass} type="button" disabled={busy} onClick={() => setNoteEdit(null)}>Hủy</button>
+        </form> : run.manifest_note && <p className="whitespace-pre-wrap break-words rounded-lg bg-amber-50 px-3 py-2 text-sm"><strong>Ghi chú bảng kê: </strong>{run.manifest_note}</p>}
         {editingRun?.id === run.id && <EditRunForm run={editingRun} drivers={options.data?.drivers ?? []} canEditDriver={manage}
           canEditFreight={finance && (run.assignment_type === 'PARTNER' || run.expenses.some(({ kind }) => kind === 'FREIGHT'))} busy={busy}
           onCancel={() => setEditingRun(null)} onSave={(body) => void mutate(async () => {
@@ -569,9 +594,10 @@ export default function HcmDeliveryRunsPage() {
       {!readyItems.length && <p className="text-sm text-muted-foreground">Chưa có vận đơn phù hợp.</p>}
       <Pager page={readyPage} more={ready.data.has_more} change={setReadyPage} /></>}
     </section>}
-    {run && printing && <DeliveryDispatchManifestDialog open showPricing={false} onClose={() => setPrinting(false)} runInfo={{ code: `BKPHAT-HCM-${run.id}`, departure: run.departed_at || run.planned_departure_at }} waybills={run.tasks.map((task) => ({
-      id: task.waybill_id, task_id: task.task_key, waybill_code: task.waybill_code, current_state: task.delivery_status || 'AT_DEST_HUB',
-      package_count: task.package_count, receiver_info: task.receiver_name, receiver_phone: task.receiver_phone, receiver_address: task.receiver_address,
+    {run && printing && <DeliveryDispatchManifestDialog open showPricing={false} onClose={() => setPrinting(false)} runInfo={{ id: run.id, note: run.manifest_note, code: `BKPHAT-HCM-${run.id}`, departure: run.departed_at || run.planned_departure_at }} waybills={run.tasks.map((task) => ({
+      ...task, id: task.waybill_id, task_id: task.task_key, trip_package_count: task.package_count,
+      current_state: task.delivery_status === 'ARRIVED' ? 'AT_DEST_HUB' : task.delivery_status || 'AT_DEST_HUB',
+      last_delivery_failure_reason: task.delivery_failure_reason, receiver_info: task.receiver_info || task.receiver_name,
       delivery_assignment_type: run.assignment_type, last_mile_driver_name: run.driver_name, last_mile_license_plate: run.license_plate, dest_hub: { id: 'HCM', code: 'HCM' },
     }))} />}
     <ConfirmDialog dialog={confirm} onClose={() => setConfirm(null)} />
@@ -646,11 +672,14 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
   canActOnTask?: (task: RunTask) => boolean;
 }) {
   if (!tasks.length) return null;
+  const showCollection = tasks.some((task) => task.allocated_collect != null);
   const selectable = canActOnTask ? tasks.filter(canActOnTask) : tasks;
   return <div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm">
     <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>
       {onToggle && <th className="px-3 py-2"><input type="checkbox" aria-label="Chọn tất cả trên trang" checked={selectable.length > 0 && selectable.every((task) => selected.includes(task.task_key))} onChange={onAll} disabled={busy || !selectable.length} /></th>}
-      <th className="px-3 py-2">Mã bill</th><th className="px-3 py-2">Người nhận</th><th className="px-3 py-2">Địa chỉ</th><th className="px-3 py-2">Kiện thực xếp</th><th className="px-3 py-2">Trạng thái giao</th>{onAction && <th className="px-3 py-2">Thao tác</th>}
+      <th className="px-3 py-2">Mã bill</th><th className="px-3 py-2">Người nhận</th><th className="px-3 py-2">Địa chỉ</th><th className="px-3 py-2">Kiện thực xếp</th>
+      {showCollection && <><th className="px-3 py-2 text-right">COD</th><th className="px-3 py-2 text-right">Phải thu khi phát</th></>}
+      <th className="px-3 py-2">Trạng thái giao</th>{onAction && <th className="px-3 py-2">Thao tác</th>}
     </tr></thead>
     <tbody className="divide-y">{tasks.map((task) => <tr key={task.task_key}>
       {onToggle && <td className="px-3 py-2"><input aria-label={`Chọn ${task.waybill_code} (${task.task_key})`} type="checkbox" checked={selected.includes(task.task_key)} disabled={busy || canActOnTask?.(task) === false} onChange={() => onToggle(task.task_key)} /></td>}
@@ -668,6 +697,10 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
             <button type="button" className={buttonClass} disabled={busy} onClick={() => onSaveQuantity(task.task_key)}>Lưu số kiện</button>}
         </div> : task.package_count}
       </td>
+      {showCollection && <>
+        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{formatMoney(task.allocated_cod)}</td>
+        <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums">{formatMoney(task.allocated_collect)}</td>
+      </>}
       <td className="px-3 py-2"><TaskDeliveryStatus task={task} /></td>
       {onAction && <td className="px-3 py-2">{canActOnTask?.(task) !== false && <button className={buttonClass} disabled={busy} onClick={() => onAction(task.task_key)}>{actionLabel}</button>}</td>}
     </tr>)}</tbody>

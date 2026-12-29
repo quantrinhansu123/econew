@@ -194,7 +194,11 @@ export default function ManifestDispatchSheetTable({
     if (!fieldKey) return null;
 
     const value = getDispatchCellValue(rows, link, waybillId, fieldKey);
-    const displayValue = meta.money ? formatDispatchMoneyCell(value) : value;
+    const displayValue = fieldKey === 'cod' || fieldKey === 'collect_amount'
+      ? value ? formatMoney(Number(value), { suffix: '' }) : ''
+      : meta.money ? formatDispatchMoneyCell(value)
+        : (columnId === 'kg' || columnId === 'm3') && value && Number.isFinite(Number(value))
+          ? Number(value).toLocaleString('vi-VN', { maximumFractionDigits: 4 }) : value;
     const allocatedPackages = Number(getDispatchCellValue(rows, link, waybillId, 'so_luong'));
     const totalPackages = Number(link.waybill?.package_count ?? allocatedPackages);
     const isPartial = Number.isFinite(allocatedPackages)
@@ -291,10 +295,11 @@ export default function ManifestDispatchSheetTable({
                 </td>
               );
             }
-            if (columnId === 'tangHaThuKhach') {
+            if (columnId === 'tangHaThuKhach' || columnId === 'phaiThuKhiPhat') {
+              const total = columnId === 'phaiThuKhiPhat' ? totals.collect : totals.cod;
               return (
                 <td key={columnId} className="border border-black px-1 py-1 text-right text-red-600">
-                  {totals.cod ? totals.cod.toLocaleString('vi-VN') : ''}
+                  {total ? formatMoney(total, { suffix: '' }) : ''}
                 </td>
               );
             }

@@ -1,3 +1,4 @@
+import { allocatedAmount, collectionDue } from '../finance/cod-collection-sql';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, EntityManager, In, IsNull, Not, Repository, SelectQueryBuilder, type FindOptionsWhere } from 'typeorm';
@@ -422,13 +423,20 @@ export class WaybillsService {
       const split = row.split_id == null ? null : splitById.get(row.split_id);
       if (!waybill || split === undefined || row.task_state == null) return [];
       const taskId = split ? `split:${split.id}` : `waybill:${waybill.id}`;
+      const line = this.mapInventoryTripLine(waybill, split);
+      const amount = (value: number) => allocatedAmount(value,
+        Number(row.assigned_packages ?? line.trip_package_count),
+        Number(row.assigned_count ?? line.order_total_packages),
+        Number(row.assigned_count ? row.assigned_prior ?? 0 : row.split_prior ?? 0));
       return [{
-        ...this.mapInventoryTripLine(waybill, split),
+        ...line,
+        allocated_cod: waybill.cod_amount == null ? undefined : amount(Number(waybill.cod_amount)),
+        allocated_collect: waybill.collect_amount == null ? undefined : amount(Number(waybill.collect_amount)),
         task_id: taskId,
         hcm_run_eligible: hcmReadyKeys.has(taskId),
         current_state: row.task_state,
         status: row.task_state,
-        ...(split ? { trip: split.trip ?? null } : {}),
+        ...(split ? { trip: split.trip ?? null, expected_arrival_at: split.expected_arrival_at ?? null } : {}),
       }];
     });
 
@@ -3331,6 +3339,26 @@ export class WaybillsService {
       .addOrderBy('split.id', 'ASC')
       .getMany();
 
+    // The board can be filtered to one truck. Remainders still belong to the
+    // same split when printing from the board, task list or trip manifest.
+    const partialIds = [...new Set(splits.filter(split => split.trip_id
+      && split.package_count < Number(split.waybill?.package_count)).map(split => split.waybill_id))];
+    const priorBySplit = new Map<string, number>();
+    if (partialIds.length) {
+      const siblings = await this.splitsRepository.find({
+        select: { id: true, waybill_id: true, trip_id: true, package_count: true },
+        where: { waybill_id: In(partialIds) },
+        order: { trip_id: 'ASC', id: 'ASC' },
+      });
+      const running = new Map<string, number>();
+      for (const sibling of siblings) {
+        if (!sibling.trip_id) continue;
+        const prior = running.get(sibling.waybill_id) ?? 0;
+        priorBySplit.set(sibling.id, prior);
+        running.set(sibling.waybill_id, prior + sibling.package_count);
+      }
+    }
+
     type TruckGroup = {
       truck_id: string;
       vendor_id: string | null;
@@ -3367,7 +3395,7 @@ export class WaybillsService {
         items: [],
       };
 
-      const item = this.mapLoadPlanningItem(waybill, split, index, currentUser);
+      const item = this.mapLoadPlanningItem(waybill, split, index, currentUser, priorBySplit.get(split.id));
       group.items.push(item);
       group.total_packages += Number(split.package_count ?? 0);
       group.total_weight += Number(waybill.weight ?? 0) * (Number(split.package_count ?? 1) / Math.max(1, Number(waybill.package_count ?? 1)));
@@ -3394,7 +3422,7 @@ export class WaybillsService {
     };
   }
 
-  private mapLoadPlanningItem(waybill: WaybillRecord, split: WaybillSplitEntity, index: number, _currentUser: UserEntity) {
+  private mapLoadPlanningItem(waybill: WaybillRecord, split: WaybillSplitEntity, index: number, currentUser: UserEntity, prior = 0) {
     const wbExtra = waybill as WaybillRecord;
     const position = split.loading_position ?? index + 1;
     const destHub = waybill.dest_hub;
@@ -3461,7 +3489,9 @@ export class WaybillsService {
       origin_hub: waybill.origin_hub,
       dest_hub: waybill.dest_hub,
       allocated_freight: Math.round(totalFreight * ratio),
-      allocated_cod: Math.round(totalCod * ratio),
+      allocated_cod: allocatedAmount(totalCod, quantity, totalPackages, prior),
+      ...(isManager(currentUser.role_mask) || hasRole(currentUser.role_mask, Roles.ACCOUNTANT)
+        ? { allocated_collect: allocatedAmount(collectionDue(waybill), quantity, totalPackages, prior) } : {}),
       receiver_phone: receiverPhone || null,
       note: waybill.note,
       split_note: split.note?.trim() || null,
@@ -4745,14 +4775,7 @@ export class WaybillsService {
   private getCollectOnDeliveryAmount(
     waybill: Pick<WaybillEntity, 'cod_amount' | 'cc_amount' | 'payment_type' | 'freight_amount' | 'cost_amount'>,
   ): number {
-    const cod = Number(waybill.cod_amount ?? 0) || 0;
-    const storedCc = Number(waybill.cc_amount ?? 0) || 0;
-    const cc = storedCc > 0
-      ? storedCc
-      : waybill.payment_type === PaymentType.CC
-        ? Number(waybill.freight_amount ?? waybill.cost_amount ?? 0) || 0
-        : 0;
-    return Math.max(0, cod + cc);
+    return collectionDue(waybill);
   }
 
   private async findActiveCashFund(manager: EntityManager, fundId: string, currentUser: UserEntity) {
@@ -4873,6 +4896,7 @@ export class WaybillsService {
       split_load_status: split?.load_status ?? WaybillSplitLoadStatus.WAITING_LOAD,
       allocated_freight: split ? Math.round(totalFreight * ratio) : totalFreight,
       allocated_cod: split ? Math.round(totalCod * ratio) : totalCod,
+      ...(waybill.collect_amount != null ? { allocated_collect: Math.round(waybill.collect_amount * ratio) } : {}),
     };
   }
 
@@ -4888,6 +4912,7 @@ export class WaybillsService {
           : 'PENDING',
     };
     if (isManager(currentUser.role_mask) || hasRole(currentUser.role_mask, Roles.ACCOUNTANT)) {
+      result.collect_amount = collectOnDeliveryAmount;
       result.customer_payment_due_amount = Number(waybill.freight_amount ?? waybill.cost_amount ?? 0) || 0;
     }
     if (waybill.last_mile_driver) {

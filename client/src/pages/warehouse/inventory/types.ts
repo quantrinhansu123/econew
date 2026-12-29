@@ -146,6 +146,8 @@ export interface WaybillInventoryItem {
   split_note?: string | null;
   allocated_freight?: number | null;
   allocated_cod?: number | null;
+  allocated_collect?: number | null;
+  collect_amount?: number | null;
   customer_payment_status?: CustomerPaymentStatus;
   customer_payment_note?: string | null;
   delivery_photo_url?: string | null;
