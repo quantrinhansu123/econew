@@ -56,13 +56,28 @@ export function resolveInventoryTripStatusLabel(trip: InventoryTripHistoryItem):
   return resolveTripStatusLabel(trip.status);
 }
 
+const arrivalFormat = new Intl.DateTimeFormat('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+export function inventoryTripArrival(trip: InventoryTripHistoryItem) {
+  const arrived = trip.status === 'ARRIVED' || trip.status === 'COMPLETED';
+  if (!arrived && trip.status !== 'IN_TRANSIT') return '';
+  const time = arrived ? trip.arrival_time : trip.expected_arrival_time || trip.arrival_time;
+  if (!time || !Number.isFinite(Date.parse(time))) return '';
+  return (arrived ? 'Đã đến HUB · ' : 'Dự kiến đến ') + arrivalFormat.format(new Date(time));
+}
+
 export function formatInventoryTripHistoryLine(trip: InventoryTripHistoryItem): string {
   const parts = [
     `${Number(trip.package_count || 0).toLocaleString('vi-VN')} kiện`,
     trip.trip_id ? `Chuyến #${trip.trip_id}` : 'Chưa có chuyến',
     trip.license_plate ? `BKS ${trip.license_plate}` : null,
+    trip.carrier_label ? 'NCC ' + trip.carrier_label : null,
     trip.departure_time ? formatInventoryDate(trip.departure_time, { short: true }) : null,
-    resolveInventoryTripStatusLabel(trip),
+    trip.status === 'ARRIVED' && inventoryTripArrival(trip) ? null : resolveInventoryTripStatusLabel(trip),
+    inventoryTripArrival(trip),
   ];
   return parts.filter(Boolean).join(' · ');
 }

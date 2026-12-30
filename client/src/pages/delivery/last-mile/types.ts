@@ -36,6 +36,7 @@ export interface TripSummary {
 }
 
 export interface LastMileWaybill {
+  delivery_runs?: import('./deliveryProcessingStatus').DeliveryRunSummary[];
   id: string | number;
   task_id?: string | null;
   hcm_run_eligible?: boolean;

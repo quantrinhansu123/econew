@@ -99,7 +99,8 @@ export class DeliveryRunsService {
         w.note,
         COALESCE(s.package_count, GREATEST(COALESCE(w.package_count, 1), 1)) AS available_packages,
         w.receiver_name, w.receiver_phone, w.receiver_address,
-        CASE WHEN a.task_key LIKE 'split:%' THEN s.load_status ELSE w.current_state::text END AS delivery_status,
+        CASE WHEN a.task_key LIKE 'split:%' AND s.id IS NULL AND a.handed_over_at IS NOT NULL THEN 'HANDED_OVER'
+             WHEN a.task_key LIKE 'split:%' THEN s.load_status::text ELSE w.current_state::text END AS delivery_status,
         CASE WHEN s.load_status = 'RETURNED' THEN failure.reason
              WHEN a.task_key NOT LIKE 'split:%' AND w.current_state = 'RETURNED' THEN w.last_delivery_failure_reason END AS delivery_failure_reason
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id

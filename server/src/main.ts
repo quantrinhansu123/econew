@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { DataSource } from 'typeorm';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -10,10 +11,17 @@ import { createResponseCompression } from './response-compression';
 import { getTrustProxyConfig } from './proxy.config';
 import { VendorSettlementConflictFilter } from './vendors/vendor-settlement-conflict.filter';
 
-function registerHealthRoute(app: NestExpressApplication) {
+async function registerHealthRoute(app: NestExpressApplication) {
+  // Probe the deployed database once, without adding queries to health polling.
+  const schemaReady = await app.get(DataSource).query(
+    'SELECT r.manifest_note, t.released_at FROM delivery_runs r, delivery_run_tasks t LIMIT 0',
+  ).then(() => true, () => {
+    Logger.error('Delivery schema missing or inaccessible. Check database migrations.');
+    return false;
+  });
   const express = app.getHttpAdapter().getInstance();
   express.get('/api/v1/health', (_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => {
-    res.status(200).json(buildHealthResponse());
+    res.status(200).json({ ...buildHealthResponse(), schemaReady });
   });
 }
 
@@ -37,7 +45,7 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
     }),
   );
-  registerHealthRoute(app);
+  await registerHealthRoute(app);
   const port = Number(process.env.PORT) || 3001;
   await app.listen(port);
   if (process.env.NODE_ENV === 'production') {

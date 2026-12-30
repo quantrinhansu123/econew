@@ -710,10 +710,12 @@
   grid-area: 1 / 2 / 3;
 }
 .manifest-dispatch-print-note {
+  margin-top: 3px;
+  border: 1px solid #475569;
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 9pt;
   line-height: 1.25;
-  padding: 3px 4px 0;
+  padding: 3px 4px;
 }

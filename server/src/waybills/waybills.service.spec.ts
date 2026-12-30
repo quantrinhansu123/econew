@@ -1565,21 +1565,28 @@ describe('WaybillsService', () => {
       },
       {
         id: 's46', waybill_id: '1', trip_id: '46', package_count: 60,
+        expected_arrival_at: new Date('2026-08-08T11:00:00Z'),
         trip: {
+          manual_license_plate: '29E-078.04', vendor: { name: 'NCC A' },
+          expected_arrival_time: new Date('2026-08-08T12:00:00Z'),
           id: '46', manifest_id: '146', status: TripStatus.IN_TRANSIT, departure_time: new Date('2026-08-08T01:00:00Z'),
-          truck: { bks: '29E-078.04' },
+          truck: null,
         },
       },
     ]);
+    const assignments = [{ waybill_id: '1', run_id: '335', task_key: 'split:old', status: 'HANDED_OVER' },
+      { waybill_id: '1', run_id: '343', task_key: 'split:s41', status: 'DELIVERED' }];
+    dataSource.query.mockResolvedValueOnce(assignments);
 
     const result = await service.getInventoryTripLines({ list_scope: 'all_orders' }, manager);
+    expect(result.items[0]).toMatchObject({ delivery_runs: assignments });
 
     expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({
       remaining_packages: 0,
       trip_history: [
         expect.objectContaining({ trip_id: '41', manifest_id: '141', package_count: 127, license_plate: '15H-29078', status: TripStatus.COMPLETED }),
-        expect.objectContaining({ trip_id: '46', manifest_id: '146', package_count: 60, license_plate: '29E-078.04', status: TripStatus.IN_TRANSIT }),
+        expect.objectContaining({ trip_id: '46', manifest_id: '146', package_count: 60, license_plate: '29E-078.04', carrier_label: 'NCC A', expected_arrival_time: new Date('2026-08-08T11:00:00Z'), status: TripStatus.IN_TRANSIT }),
       ],
     });
   });

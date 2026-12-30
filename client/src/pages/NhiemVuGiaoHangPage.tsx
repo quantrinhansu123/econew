@@ -662,7 +662,7 @@ export default function NhiemVuGiaoHangPage() {
                   <strong className={vehicle.title === 'Đã đến HUB' ? 'text-emerald-700' : 'text-blue-700'}>{vehicle.title}</strong>
                   {vehicle.detail && <p className="mt-1 font-semibold text-slate-600">{vehicle.detail}</p>}
                 </div>}
-                {visibleColumnIds.includes('packages') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Số kiện:</span>{waybill.trip_package_count ?? waybill.package_count ?? '—'}</div>}
+                {visibleColumnIds.includes('packages') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Số kiện:</span>{waybill.trip_package_count ?? waybill.package_count ?? '—'}{waybill.trip_package_count && waybill.order_total_packages && waybill.trip_package_count < waybill.order_total_packages ? '/' + waybill.order_total_packages : ''}</div>}
                 {visibleColumnIds.includes('actualWeight') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Kg thực tế:</span>{Number(waybill.actual_weight ?? waybill.weight ?? 0).toLocaleString('vi-VN')} kg</div>}
                 {visibleColumnIds.includes('cbm') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">CBM:</span>{Number(waybill.the_tich_m3 ?? 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 })}</div>}
                 {visibleColumnIds.includes('payment') && <div className="text-[11px] font-bold text-muted-foreground"><span className="mr-1 xl:hidden">Thanh toán:</span>{waybill.payment_type || '—'}</div>}
@@ -679,7 +679,7 @@ export default function NhiemVuGiaoHangPage() {
                 {visibleColumnIds.includes('status') && (
                 <div className="min-w-0 text-[11px]">
                   <p className={clsx('font-extrabold', processingToneClass)} title={[processing.title, processing.detail].filter(Boolean).join(' · ')}>{processing.title}</p>
-                  {processing.detail && <p className="mt-1 font-bold text-muted-foreground" title={processing.detail}>{processing.detail}</p>}
+                  {processing.detail && <p className="mt-1 whitespace-pre-line font-bold text-muted-foreground" title={processing.detail}>{processing.detail}</p>}
                   {waybill.last_delivery_failure_reason && <p className="mt-1 truncate font-bold text-red-700" title={waybill.last_delivery_failure_reason}>Thất bại: {waybill.last_delivery_failure_reason}</p>}
                 </div>
                 )}

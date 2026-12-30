@@ -1,3 +1,4 @@
+import { waybillRuns } from '../delivery-runs/waybill-runs';
 import { allocatedAmount, collectionDue } from '../finance/cod-collection-sql';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -369,7 +370,7 @@ export class WaybillsService {
     const page = query.page ?? 1;
     const limit = clampPaginationLimit(query.limit, 100);
     // Keep the selected IDs, hub scope and hydrated rows in one database snapshot.
-    const { rows, waybills, splits, hcmReadyKeys } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+    const { rows, waybills, splits, hcmReadyKeys, runs } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
       const repository = manager.getRepository(WaybillEntity);
       const scope = repository.createQueryBuilder('waybill')
         .select('waybill.id', 'id')
@@ -413,7 +414,7 @@ export class WaybillsService {
           }
         }
       }
-      return { rows, waybills, splits, hcmReadyKeys };
+      return { rows, waybills, splits, hcmReadyKeys, runs: await waybillRuns(manager, waybillIds) };
     });
 
     const waybillById = new Map(waybills.map((waybill) => [waybill.id, this.sanitize(waybill, currentUser)]));
@@ -433,6 +434,7 @@ export class WaybillsService {
         allocated_cod: waybill.cod_amount == null ? undefined : amount(Number(waybill.cod_amount)),
         allocated_collect: waybill.collect_amount == null ? undefined : amount(Number(waybill.collect_amount)),
         task_id: taskId,
+        delivery_runs: runs.get(waybill.id)?.filter(run => run.task_key === taskId) ?? [],
         hcm_run_eligible: hcmReadyKeys.has(taskId),
         current_state: row.task_state,
         status: row.task_state,
@@ -1841,7 +1843,7 @@ export class WaybillsService {
         })
         : await this.splitsRepository.find({
           where: { waybill_id: In(waybillIds) },
-          relations: ['trip', 'trip.truck', 'truck'],
+          relations: ['trip', 'trip.truck', 'truck', ...(includeTripHistory ? ['trip.vendor'] : [])],
           order: { loading_position: 'ASC', id: 'ASC' },
         })
       : [];
@@ -1854,6 +1856,7 @@ export class WaybillsService {
       return map;
     }, new Map());
 
+    const runs = await waybillRuns(this.dataSource, includeTripHistory ? waybillIds : []);
     const items = waybills.flatMap((waybill) => {
       const sanitized = this.sanitize(waybill as WaybillRecord, currentUser);
       const waybillSplits = splitsByWaybill.get(waybill.id) ?? [];
@@ -1869,10 +1872,10 @@ export class WaybillsService {
               trip_id: split.trip_id,
               manifest_id: split.trip?.manifest_id ?? null,
               package_count: Number(split.package_count ?? 0),
-              license_plate: truck?.bks ?? truck?.license_plate ?? null,
-              carrier_label: split.carrier_label ?? truck?.nha_xe ?? null,
+              license_plate: split.trip?.manual_license_plate?.trim() || truck?.bks || truck?.license_plate || null,
+              carrier_label: split.trip?.vendor?.name || split.trip?.vendor?.code || split.carrier_label || truck?.nha_xe || null,
               departure_time: split.trip?.departure_time ?? null,
-              expected_arrival_time: split.trip?.expected_arrival_time ?? split.expected_arrival_at ?? null,
+              expected_arrival_time: split.expected_arrival_at ?? split.trip?.expected_arrival_time ?? null,
               arrival_time: split.trip?.arrival_time ?? null,
               status: split.trip?.status ?? null,
               loading_position: split.loading_position ?? null,
@@ -1893,6 +1896,7 @@ export class WaybillsService {
             ? `${tripHistory.length} chuyến · ${allocatedPackages} kiện đã phân xe`
             : 'Chưa phân xe',
           trip_history: tripHistory,
+          delivery_runs: runs.get(waybill.id) ?? [],
         }];
       }
 

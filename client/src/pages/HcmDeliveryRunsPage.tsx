@@ -596,6 +596,8 @@ export default function HcmDeliveryRunsPage() {
     </section>}
     {run && printing && <DeliveryDispatchManifestDialog open showPricing={false} onClose={() => setPrinting(false)} runInfo={{ id: run.id, note: run.manifest_note, code: `BKPHAT-HCM-${run.id}`, departure: run.departed_at || run.planned_departure_at }} waybills={run.tasks.map((task) => ({
       ...task, id: task.waybill_id, task_id: task.task_key, trip_package_count: task.package_count,
+      delivery_runs: [{ run_id: String(run.id), license_plate: run.license_plate, driver_name: run.driver_name,
+        package_count: task.package_count, status: task.delivery_status || 'LOADED' }],
       current_state: task.delivery_status === 'ARRIVED' ? 'AT_DEST_HUB' : task.delivery_status || 'AT_DEST_HUB',
       last_delivery_failure_reason: task.delivery_failure_reason, receiver_info: task.receiver_info || task.receiver_name,
       delivery_assignment_type: run.assignment_type, last_mile_driver_name: run.driver_name, last_mile_license_plate: run.license_plate, dest_hub: { id: 'HCM', code: 'HCM' },
@@ -696,6 +698,8 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
           {onSaveQuantity && quantities[task.task_key] != null && Number(quantities[task.task_key]) !== task.package_count &&
             <button type="button" className={buttonClass} disabled={busy} onClick={() => onSaveQuantity(task.task_key)}>Lưu số kiện</button>}
         </div> : task.package_count}
+        {task.order_total_packages && task.order_total_packages > task.package_count
+          ? <div className="text-xs text-muted-foreground">{task.package_count}/{task.order_total_packages} kiện của bill</div> : null}
       </td>
       {showCollection && <>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{formatMoney(task.allocated_cod)}</td>
@@ -714,6 +718,7 @@ function TaskDeliveryStatus({ task }: { task: RunTask }) {
     <span className="font-semibold">Giao không thành công</span>
     <p className="break-words text-xs">{task.delivery_failure_reason || 'Chưa có lý do ghi nhận'}</p>
   </div>;
+  if (task.delivery_status === 'HANDED_OVER') return <span>Đã bàn giao</span>;
   if (task.delivery_status === 'OUT_FOR_DELIVERY') return <span className="font-semibold text-amber-700">Đang giao</span>;
   if (task.delivery_status === 'ARRIVED' || task.delivery_status === 'AT_DEST_HUB') return <span>Chờ giao</span>;
   return <span className="text-muted-foreground">—</span>;

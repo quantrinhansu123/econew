@@ -30,22 +30,24 @@ export function findHcmReadyTasks(
       SELECT 'waybill:' || w.id AS task_key, w.id AS waybill_id, NULL::bigint AS split_id, NULL::bigint AS trip_id,
         GREATEST(COALESCE(w.package_count, 1), 1) AS package_count,
         w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at,
-        w.current_state::text AS delivery_status
+        w.package_count AS order_total_packages, w.current_state::text AS delivery_status
       FROM eligible_bills w
       WHERE (w.current_state = 'DELIVERED' OR (w.current_state = 'AT_DEST_HUB' AND w.delivery_preparation_status = 'READY'))
         AND NOT EXISTS (SELECT 1 FROM waybill_splits s WHERE s.waybill_id = w.id)
       UNION ALL
       SELECT 'split:' || s.id, w.id, s.id, s.trip_id, s.package_count,
-        w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at,
+        w.waybill_code, w.receiver_name, w.receiver_phone, w.receiver_address, w.delivery_scheduled_at, w.package_count,
         CASE WHEN s.load_status = 'DELIVERED' THEN 'DELIVERED' WHEN t.status = 'IN_TRANSIT' THEN 'IN_TRANSIT' ELSE 'AT_DEST_HUB' END
       FROM eligible_bills w JOIN waybill_splits s ON s.waybill_id = w.id
       LEFT JOIN trips t ON t.id = s.trip_id
-      WHERE s.package_count > 0 AND (
+      -- A later portion can still be in the warehouse or on a planned manifest.
+      -- Qualify each portion by its own trip and loading state.
+      WHERE s.package_count > 0 AND w.current_state <> 'CANCELLED' AND (
         (s.load_status = 'DELIVERED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status IN ('IN_TRANSIT', 'ARRIVED', 'COMPLETED')))
         OR (s.load_status = 'ARRIVED' AND ((s.trip_id IS NULL AND s.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}') OR t.status = 'ARRIVED') AND w.delivery_preparation_status = 'READY'
-          AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB'))
+          AND w.current_state NOT IN ('DELIVERED', 'RETURNED'))
         OR (t.status = 'IN_TRANSIT' AND s.load_status IN ('DEPARTED', 'IN_TRANSIT')
-          AND w.delivery_preparation_status = 'READY' AND w.current_state IN ('IN_TRANSIT', 'AT_DEST_HUB'))
+          AND w.delivery_preparation_status = 'READY' AND w.current_state NOT IN ('DELIVERED', 'RETURNED'))
       )
     )
     SELECT tasks.* FROM tasks

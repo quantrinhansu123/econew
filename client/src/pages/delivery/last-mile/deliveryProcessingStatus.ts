@@ -2,7 +2,18 @@ export type DeliveryAssignmentType = 'INTERNAL' | 'PARTNER' | 'TECHNOLOGY' | 'CU
 
 export type DeliveryProcessingTone = 'slate' | 'blue' | 'violet' | 'amber' | 'emerald' | 'red';
 
+export interface DeliveryRunSummary {
+  run_id: string;
+  license_plate?: string | null;
+  driver_name?: string | null;
+  package_count: number;
+  status: string;
+}
+
 export interface DeliveryProcessingSource {
+  delivery_runs?: DeliveryRunSummary[];
+  order_total_packages?: number | string | null;
+  package_count?: number | string | null;
   current_state?: string | null;
   status?: string | null;
   delivery_preparation_status?: string | null;
@@ -61,6 +72,23 @@ const assignmentDetail = (source: DeliveryProcessingSource) => {
 };
 
 export function resolveDeliveryProcessingStatus(source: DeliveryProcessingSource): DeliveryProcessingPresentation {
+  const base = processingStatus(source);
+  if (!source.delivery_runs?.length) return base;
+  const total = Number(source.order_total_packages || source.package_count);
+  const lines = source.delivery_runs.map(run => {
+    const status = run.status === 'DELIVERED' ? 'Phát thành công'
+      : run.status === 'RETURNED' ? 'Giao không thành công'
+      : run.status === 'HANDED_OVER' ? 'Đã bàn giao'
+      : run.status === 'OUT_FOR_DELIVERY' ? 'Đang giao chặng cuối' : 'Đã xếp xe';
+    const packages = total && total > run.package_count ? run.package_count + '/' + total : run.package_count;
+    return ['HCM #' + run.run_id, run.license_plate, run.driver_name, status, packages + ' kiện'].filter(Boolean).join(' · ');
+  });
+  // The bill may carry the most recent driver's details from a different split.
+  const detail = source.current_state === 'OUT_FOR_DELIVERY' ? '' : base.detail;
+  return { ...base, detail: [detail, ...lines].filter(Boolean).join('\n') };
+}
+
+function processingStatus(source: DeliveryProcessingSource): DeliveryProcessingPresentation {
   const currentState = compact(source.current_state || source.status).toUpperCase();
   const preparation = compact(source.delivery_preparation_status || 'PENDING_CONFIRMATION').toUpperCase();
   const assignmentType = source.delivery_assignment_type ?? null;

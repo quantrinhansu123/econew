@@ -23,7 +23,10 @@ try {
   if (!/^[a-f0-9]{40}$/i.test(expected) || health.commit !== expected) {
     throw new Error('Backend revision does not match. Deploy this commit on Render; Vercel success only confirms the frontend deployment.');
   }
-  console.log('Backend deployment verified.');
+  if (health.schemaReady !== true) {
+    throw new Error('Delivery schema check failed at startup. Verify migrations on the deployed database and restart the backend.');
+  }
+  console.log('Backend deployment and delivery schema verified.');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
