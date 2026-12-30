@@ -65,10 +65,12 @@ export function buildDeliveryTaskPageQuery(
         END AS task_state
       FROM scoped_waybills waybill
       LEFT JOIN active_splits split ON split.waybill_id = waybill.id
-      WHERE waybill.current_state = ANY(${activeWaybills}) OR EXISTS (
+      WHERE waybill.current_state <> 'CANCELLED'
+        AND (split.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM waybill_splits existing WHERE existing.waybill_id=waybill.id))
+        AND (waybill.current_state = ANY(${activeWaybills}) OR EXISTS (
         SELECT 1 FROM active_splits qualifying
         WHERE qualifying.waybill_id = waybill.id AND qualifying.trip_status = ANY(${qualifyingTrips})
-      )
+      ))
     ),
     matching_tasks AS (
       SELECT * FROM tasks WHERE cardinality(${statuses}::text[]) = 0 OR task_state = ANY(${statuses}::text[])

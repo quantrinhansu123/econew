@@ -92,16 +92,18 @@ export class DeliveryRunsService {
         SELECT a.id, a.task_key, a.waybill_id, a.split_id, a.trip_id, a.package_count, a.handed_over_at, w.waybill_code,
         w.package_count AS order_total_packages, w.sent_date::text, w.created_at, w.sender_info, w.receiver_info,
         w.noi_dung, w.noi_den, w.weight, w.the_tich_m3, w.volumetric_weight, w.cargo_items AS bill_cargo,
-        s.cargo_items AS split_cargo, o.note AS order_note, w.delivery_photo_url, w.delivery_time,
+        s.cargo_items AS split_cargo, o.note AS order_note, CASE WHEN a.report_status IS NOT NULL THEN a.report_photos ELSE w.delivery_photo_url END AS delivery_photo_url,
+        coalesce(a.reported_at, w.delivery_time AT TIME ZONE 'UTC') AS delivery_time,
         w.delivery_preparation_status, w.delivery_preparation_note, w.delivery_scheduled_at, w.delivery_hold_reason,
         ${collections ? `${allocatedTaskAmount('coalesce(w.cod_amount,0)')} AS allocated_cod,
           ${allocatedTaskAmount(codCollectionSql('w').collectAmountSql)} AS allocated_collect,` : ''}
         w.note,
         COALESCE(s.package_count, GREATEST(COALESCE(w.package_count, 1), 1)) AS available_packages,
         w.receiver_name, w.receiver_phone, w.receiver_address,
-        CASE WHEN a.task_key LIKE 'split:%' AND s.id IS NULL AND a.handed_over_at IS NOT NULL THEN 'HANDED_OVER'
+        CASE WHEN a.report_status IS NOT NULL THEN a.report_status
+             WHEN a.task_key LIKE 'split:%' AND s.id IS NULL AND a.handed_over_at IS NOT NULL THEN 'HANDED_OVER'
              WHEN a.task_key LIKE 'split:%' THEN s.load_status::text ELSE w.current_state::text END AS delivery_status,
-        CASE WHEN s.load_status = 'RETURNED' THEN failure.reason
+        CASE WHEN a.report_reason IS NOT NULL THEN a.report_reason WHEN s.load_status = 'RETURNED' THEN failure.reason
              WHEN a.task_key NOT LIKE 'split:%' AND w.current_state = 'RETURNED' THEN w.last_delivery_failure_reason END AS delivery_failure_reason
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id
@@ -317,7 +319,7 @@ export class DeliveryRunsService {
     // A run may contain hundreds of reported rows. Release and audit their links in one query.
     const released = await manager.query<{ task_key: string }[]>(`
       WITH reported AS (
-        SELECT a.id, CASE WHEN a.split_id IS NOT NULL THEN s.load_status ELSE w.current_state::text END AS status
+        SELECT a.id, CASE WHEN a.report_status IS NOT NULL THEN a.report_status WHEN a.split_id IS NOT NULL THEN s.load_status ELSE w.current_state::text END AS status
         FROM delivery_run_tasks a
         JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id AND s.waybill_id = a.waybill_id
@@ -342,7 +344,7 @@ export class DeliveryRunsService {
     const [reported] = await manager.query(`SELECT 1 FROM delivery_run_tasks a
       JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
       WHERE a.run_id = $1 AND a.released_at IS NULL AND a.task_key = ANY($2::text[])
-        AND COALESCE(s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
+        AND COALESCE(a.report_status, s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
     if (reported) throw new ConflictException('Có đơn đã báo phát, không thể nhả khỏi chuyến');
   }
 

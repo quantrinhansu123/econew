@@ -39,6 +39,7 @@ export interface InventoryTripHistoryItem {
 }
 
 export interface WaybillInventoryItem {
+  delivered_packages?: number;
   delivery_runs?: import('../../delivery/last-mile/deliveryProcessingStatus').DeliveryRunSummary[];
   cargo_items?: CargoItem[] | null;
   remaining_cargo_items?: CargoItem[];

@@ -1091,6 +1091,19 @@ describe('TripsService', () => {
       expect(manifests.update).not.toHaveBeenCalled();
     });
 
+    it('preserves handed-over portions when resaving a manifest and rejects destructive edits', async () => {
+      waybills.findOne.mockResolvedValue({ id: '100', package_count: 5 });
+      const parts = [{ id: '4503', trip_id: '1', package_count: 2, load_status: 'DELIVERED' },
+        { id: '4633', trip_id: '1', package_count: 3, load_status: 'OUT_FOR_DELIVERY' }];
+      waybillSplits.find.mockResolvedValue(parts);
+      const save = (count: number) => service.updateLoadingSequence('1', {
+        items: [{ waybill_id: 100, loading_position: 2, package_count: count }], note: 'Gọi trước',
+      }, dispatcher);
+      await save(5);
+      expect(parts.map(part => part.package_count)).toEqual([2, 3]);
+      await expect(save(4)).rejects.toThrow('Không thể đổi tổng kiện');
+    });
+
     it('uses the same transaction for package counts, loading positions and the note', async () => {
       const transactionalRows = repo();
       const transactionalBills = repo();

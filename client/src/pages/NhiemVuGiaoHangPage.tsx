@@ -1,3 +1,5 @@
+import { FilterSelect as MultiFilter } from '../components/ui/FilterSelect';
+import { deliveryStates, processingGroup, processingOptions, stockStates, stockSummary } from './delivery/last-mile/deliveryStock';
 import { tripProgress } from './delivery/last-mile/tripProgress';
 import { formatMoney } from '../lib/formatMoney';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -98,11 +100,12 @@ export default function NhiemVuGiaoHangPage() {
   const canSelectHcm = canDispatchDelivery(roleMask);
 
   const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState('AT_DEST_HUB,OUT_FOR_DELIVERY');
+  const [states, setStates] = useState<string[]>([]);
+  const statusFilter = (states.length ? states : stockStates).join(',');
   const [destHubId, setDestHubId] = useState(() => isManager ? '' : String(user?.hub_id || ''));
   const [originHubId, setOriginHubId] = useState('');
   const [paymentType, setPaymentType] = useState('');
-  const [preparationFilter, setPreparationFilter] = useState('');
+  const [preparationFilter, setPreparationFilter] = useState<string[]>([]);
   const [tripFilter, setTripFilter] = useState('');
   const [hubs, setHubs] = useState<HubSummary[]>([]);
   const [waybills, setWaybills] = useState<LastMileWaybill[]>([]);
@@ -173,13 +176,10 @@ export default function NhiemVuGiaoHangPage() {
       });
   }, [waybills]);
   const displayedWaybills = useMemo(() => waybills.filter((waybill) => {
-    const preparation = waybill.delivery_preparation_status || 'PENDING_CONFIRMATION';
-    const processingFilter = preparation === 'READY'
-      ? waybill.delivery_assignment_type === 'CUSTOMER_PICKUP' ? 'READY_PICKUP' : 'READY_DISPATCH'
-      : preparation;
-    if (preparationFilter && processingFilter !== preparationFilter) return false;
+    if (preparationFilter.length && !preparationFilter.includes(processingGroup(waybill))) return false;
     return !tripFilter || String(waybill.trip_id || '') === tripFilter;
   }), [preparationFilter, tripFilter, waybills]);
+  const summary = useMemo(() => stockSummary(displayedWaybills), [displayedWaybills]);
   const visibleHcmTasks = displayedWaybills.filter(canPlanHcmTask);
   const allHcmSelected = visibleHcmTasks.length > 0 && visibleHcmTasks.every((waybill) => selectedHcmTasks[waybill.task_id!]);
   const hcmSelectionCount = Object.keys(selectedHcmTasks).length;
@@ -368,8 +368,10 @@ export default function NhiemVuGiaoHangPage() {
     setIsSubmitting(true);
     setActionError('');
     try {
-      const body: { status: string; delivery_photo_url?: string; trip_id?: string; split_id?: string; failure_reason?: string; delivery_dispatch_version?: number } = { status };
+      const body: { status: string; delivery_photo_url?: string; trip_id?: string; split_id?: string; failure_reason?: string; delivery_run_id?: string; delivery_dispatch_version?: number } = { status };
       if (status === 'OUT_FOR_DELIVERY') body.delivery_dispatch_version = statusWaybill.delivery_dispatch?.version ?? 0;
+      const activeRun = statusWaybill.delivery_runs?.find(run => run.status === 'OUT_FOR_DELIVERY');
+      if (activeRun && status !== 'OUT_FOR_DELIVERY') body.delivery_run_id = activeRun.run_id;
       if (deliveryPhotoUrl) body.delivery_photo_url = deliveryPhotoUrl;
       if (statusWaybill.trip_id) body.trip_id = String(statusWaybill.trip_id);
       if (statusWaybill.split_id) body.split_id = String(statusWaybill.split_id);
@@ -431,7 +433,7 @@ export default function NhiemVuGiaoHangPage() {
       <div className="rounded-2xl border border-border bg-white p-4 shadow-sm">
         <h1 className="text-lg font-extrabold text-foreground">Nhiệm vụ giao hàng · Gọi hẹn và điều phối</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          Gọi hẹn và lập kế hoạch khi xe đang chạy. Khi hàng tới HUB, xác nhận bàn giao; mọi lần sửa điều phối đều có lịch sử.
+          Danh sách tồn gồm hàng sắp đến, chờ giao, đang giao và giao thất bại. Chọn Đã giao để xem lịch sử.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <div className="relative min-w-[260px] flex-1">
@@ -448,15 +450,7 @@ export default function NhiemVuGiaoHangPage() {
             && [user?.hub_id, ...(user?.hub_ids || [])].some((id) => String(id) === String(hub.id)))) && (
             <Link to="/delivery/hcm-runs" className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-[13px] font-bold text-primary"><Truck size={15} /> Chuyến giao HCM</Link>
           )}
-          <FilterSelect icon={<Truck size={15} />} value={statusFilter} onChange={setStatusFilter} label="Trạng thái">
-            <option value="AT_DEST_HUB,OUT_FOR_DELIVERY">Tất cả đơn cần giao</option>
-            <option value="IN_TRANSIT">Xe đang chạy · lập kế hoạch</option>
-            <option value="AT_DEST_HUB">Chờ phân giao</option>
-            <option value="OUT_FOR_DELIVERY">Đang giao</option>
-            <option value="DELIVERED">Đã giao</option>
-            <option value="DELIVERED,RETURNED">Đã hoàn tất · sửa điều phối / lịch sử</option>
-            <option value="IN_TRANSIT,AT_DEST_HUB,OUT_FOR_DELIVERY,DELIVERED,RETURNED">Tất cả các bước</option>
-          </FilterSelect>
+          <MultiFilter multiple icon={Truck} value={states} onValueChange={setStates} options={deliveryStates} placeholder="Tất cả đơn cần giao" searchPlaceholder="Tìm trạng thái..." />
           <FilterSelect icon={<Building2 size={15} />} value={destHubId} onChange={setDestHubId} label="HUB đến">
             <option value="">Tất cả HUB đến</option>
             {hubs.map((hub) => <option key={String(hub.id)} value={String(hub.id)}>{[hub.code, hub.name].filter(Boolean).join(' · ')}</option>)}
@@ -469,15 +463,7 @@ export default function NhiemVuGiaoHangPage() {
             <option value="">Tất cả thanh toán</option>
             <option value="PP">PP</option><option value="CC">CC</option><option value="COD">COD</option>
           </FilterSelect>
-          <FilterSelect icon={<PackageOpen size={15} />} value={preparationFilter} onChange={setPreparationFilter} label="Xử lý giao">
-            <option value="">Tất cả xử lý</option>
-            <option value="PENDING_CONFIRMATION">Chờ gọi xác nhận</option>
-            <option value="READY_PICKUP">Sẵn sàng giao · khách tới lấy</option>
-            <option value="READY_DISPATCH">Sẵn sàng giao · điều phối xe</option>
-            <option value="SCHEDULED">Lưu kho hẹn ngày</option>
-            <option value="NEEDS_ACTION">Cần xử lý</option>
-            <option value="HOLD">Lưu kho chờ xử lý</option>
-          </FilterSelect>
+          <MultiFilter multiple icon={PackageOpen} value={preparationFilter} onValueChange={setPreparationFilter} options={processingOptions} placeholder="Tất cả xử lý" searchPlaceholder="Tìm cách xử lý..." />
           <FilterSelect icon={<Truck size={15} />} value={tripFilter} onChange={setTripFilter} label="Chuyến xe">
             <option value="">Tất cả chuyến / xe</option>
             {tripFilterOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -518,6 +504,13 @@ export default function NhiemVuGiaoHangPage() {
         )}
       </div>
 
+      {!loading && !error && <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-border bg-primary/5 px-4 py-2 text-xs font-bold tabular-nums">
+        <span className="text-muted-foreground">Theo bộ lọc</span>
+        <span>{summary.bills.toLocaleString('vi-VN')} bill</span>
+        <span>{summary.packages.toLocaleString('vi-VN')} kiện</span>
+        <span>{summary.kg.toLocaleString('vi-VN', { maximumFractionDigits: 3 })} kg</span>
+        <span>{summary.volume.toLocaleString('vi-VN', { maximumFractionDigits: 4 })} m³</span>
+      </div>}
       {loading ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-[13px] font-bold text-muted-foreground">
           <Loader2 className="animate-spin text-primary" size={20} />

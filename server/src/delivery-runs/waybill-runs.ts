@@ -17,7 +17,8 @@ export async function waybillRuns(db: Pick<EntityManager, 'query'>, ids: string[
   if (!ids.length) return grouped;
   const rows = await db.query<WaybillRun[]>(`
     SELECT a.waybill_id, a.task_key, a.run_id, r.license_plate, r.driver_name, a.package_count,
-      CASE WHEN a.task_key LIKE 'split:%' AND s.id IS NULL THEN 'HANDED_OVER'
+      CASE WHEN a.report_status IS NOT NULL THEN a.report_status
+           WHEN a.task_key LIKE 'split:%' AND s.id IS NULL THEN 'HANDED_OVER'
            WHEN a.handed_over_at IS NULL THEN 'LOADED'
            WHEN coalesce(s.load_status::text, w.current_state::text) IN ('DELIVERED','RETURNED')
              THEN coalesce(s.load_status::text, w.current_state::text)

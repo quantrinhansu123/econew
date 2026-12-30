@@ -14,7 +14,7 @@ import { VendorSettlementConflictFilter } from './vendors/vendor-settlement-conf
 async function registerHealthRoute(app: NestExpressApplication) {
   // Probe the deployed database once, without adding queries to health polling.
   const schemaReady = await app.get(DataSource).query(
-    'SELECT r.manifest_note, t.released_at FROM delivery_runs r, delivery_run_tasks t LIMIT 0',
+    'SELECT r.manifest_note, t.released_at, t.report_status, t.report_photos, t.reported_at FROM delivery_runs r, delivery_run_tasks t LIMIT 0',
   ).then(() => true, () => {
     Logger.error('Delivery schema missing or inaccessible. Check database migrations.');
     return false;

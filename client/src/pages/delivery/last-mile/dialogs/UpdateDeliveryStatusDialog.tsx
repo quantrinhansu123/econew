@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ImagePlus, Loader2, Trash2, X } from 'lucide-react';
 import { ApiError } from '../../../../lib/api';
 import { formatAmountInput, formatAmountInputFromNumber, parseAmountInput } from '../../../../lib/formatMoney';
@@ -10,8 +10,9 @@ import type { DeliveryRouteOption } from '../../../../hooks/useDeliveryRoutes';
 type DeliveryStatus = 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'RETURNED';
 type DispatchAssignmentType = 'INTERNAL' | 'PARTNER' | 'TECHNOLOGY';
 
+export type StatusTarget = Partial<LastMileWaybill> & Pick<LastMileWaybill, 'id' | 'waybill_code' | 'current_state'>;
 interface Props {
-  waybill: LastMileWaybill | null;
+  waybill: StatusTarget | null;
   isSubmitting: boolean;
   error: string;
   onClose: () => void;
@@ -22,40 +23,31 @@ interface Props {
   onConfirm: (status: DeliveryStatus, deliveryPhotoUrl?: string, assignment?: { assignment_type: DispatchAssignmentType; driver_id?: string; truck_id?: string; vendor_id?: string; route_code?: string; driver_name?: string; license_plate?: string; delivery_cost?: number }, failureReason?: string) => void;
 }
 
-export default function UpdateDeliveryStatusDialog({ waybill, isSubmitting, error, resources, routes = [], routesLoading = false, currentUserId, onClose, onConfirm }: Props) {
-  const [photos, setPhotos] = useState<string[]>([]);
+export default function UpdateDeliveryStatusDialog(props: Props) {
+  const bill = props.waybill;
+  if (!bill) return null;
+  const key = [bill.id, bill.split_id, bill.current_state, bill.delivery_runs?.[0]?.run_id].join(':');
+  return <DeliveryStatusForm key={key} {...props} waybill={bill} />;
+}
+
+function DeliveryStatusForm({ waybill, isSubmitting, error, resources, routes = [], routesLoading = false, currentUserId, onClose, onConfirm }: Props & { waybill: StatusTarget }) {
+  const currentDriver = resources?.drivers.find(driver => String(driver.id) === String(currentUserId || ''));
+  const activeRun = waybill.delivery_runs?.some(run => run.status === 'OUT_FOR_DELIVERY');
+  const [photos, setPhotos] = useState<string[]>(() => activeRun ? [] :
+    String(waybill.delivery_photo_url || '').split('|').map(item => item.trim()).filter(Boolean));
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
-  const [assignmentType, setAssignmentType] = useState<DispatchAssignmentType>('INTERNAL');
-  const [driverId, setDriverId] = useState('');
-  const [truckId, setTruckId] = useState('');
-  const [vendorId, setVendorId] = useState('');
-  const [driverName, setDriverName] = useState('');
-  const [licensePlate, setLicensePlate] = useState('');
-  const [deliveryCost, setDeliveryCost] = useState('');
-  const [routeCode, setRouteCode] = useState('');
-  const [failureReason, setFailureReason] = useState('');
-
-  useEffect(() => {
-    setPhotos(String(waybill?.delivery_photo_url || '').split('|').map((item) => item.trim()).filter(Boolean));
-    setUploadError('');
-    setAssignmentType(
-      waybill?.delivery_assignment_type === 'PARTNER' || waybill?.delivery_assignment_type === 'TECHNOLOGY'
-        ? waybill.delivery_assignment_type
-        : 'INTERNAL',
-    );
-    const currentDriver = resources?.drivers.find((driver) => String(driver.id) === String(currentUserId || ''));
-    setDriverId(String(waybill?.last_mile_driver_id || currentDriver?.id || ''));
-    setTruckId(String(waybill?.last_mile_truck_id || ''));
-    setVendorId(String(waybill?.last_mile_vendor_id || ''));
-    setDriverName(String(waybill?.last_mile_driver_name || waybill?.last_mile_driver?.name || currentDriver?.name || currentDriver?.username || ''));
-    setLicensePlate(String(waybill?.last_mile_license_plate || waybill?.last_mile_truck?.bks || waybill?.last_mile_truck?.license_plate || ''));
-    setDeliveryCost(formatAmountInputFromNumber(waybill?.last_mile_cost_amount));
-    setRouteCode(String(waybill?.route_code || ''));
-    setFailureReason(String(waybill?.last_delivery_failure_reason || ''));
-  }, [currentUserId, resources, waybill]);
-
-  if (!waybill) return null;
+  const [assignmentType, setAssignmentType] = useState<DispatchAssignmentType>(
+    waybill.delivery_assignment_type === 'PARTNER' || waybill.delivery_assignment_type === 'TECHNOLOGY'
+      ? waybill.delivery_assignment_type : 'INTERNAL');
+  const [driverId, setDriverId] = useState(String(waybill.last_mile_driver_id || currentDriver?.id || ''));
+  const [truckId, setTruckId] = useState(String(waybill.last_mile_truck_id || ''));
+  const [vendorId, setVendorId] = useState(String(waybill.last_mile_vendor_id || ''));
+  const [driverName, setDriverName] = useState(String(waybill.last_mile_driver_name || waybill.last_mile_driver?.name || currentDriver?.name || currentDriver?.username || ''));
+  const [licensePlate, setLicensePlate] = useState(String(waybill.last_mile_license_plate || waybill.last_mile_truck?.bks || waybill.last_mile_truck?.license_plate || ''));
+  const [deliveryCost, setDeliveryCost] = useState(() => formatAmountInputFromNumber(waybill.last_mile_cost_amount));
+  const [routeCode, setRouteCode] = useState(String(waybill.route_code || ''));
+  const [failureReason, setFailureReason] = useState(activeRun ? '' : String(waybill.last_delivery_failure_reason || ''));
 
   const currentStatus = String(waybill.current_state || '').toUpperCase();
   const isCustomerPickup = currentStatus === 'AT_DEST_HUB' && waybill.delivery_assignment_type === 'CUSTOMER_PICKUP';
@@ -129,6 +121,7 @@ export default function UpdateDeliveryStatusDialog({ waybill, isSubmitting, erro
           <div>
             <p className="text-[11px] font-black uppercase tracking-wider text-primary">Cập nhật trạng thái</p>
             <h2 className="text-base font-black text-foreground">{waybill.waybill_code}</h2>
+            {waybill.delivery_runs?.map(run => <p key={run.run_id} className="text-xs font-bold text-primary">HCM #{run.run_id} · {run.package_count} kiện</p>)}
           </div>
           <button onClick={onClose} disabled={isSubmitting} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"><X size={18} /></button>
         </div>

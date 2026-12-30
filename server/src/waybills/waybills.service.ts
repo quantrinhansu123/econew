@@ -1,3 +1,4 @@
+import { reportTask } from '../delivery-runs/report-task';
 import { waybillRuns } from '../delivery-runs/waybill-runs';
 import { allocatedAmount, collectionDue } from '../finance/cod-collection-sql';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -49,7 +50,7 @@ import { UpdateDeliveryPreparationDto } from './dto/update-delivery-preparation.
 import { OrdersService } from '../orders/orders.service';
 import { OrderEntity } from '../orders/order.entity';
 import { VendorsService } from '../vendors/vendors.service';
-import { normalizeWaybillPhotos } from '../common/waybill-photos';
+import { normalizeWaybillPhotos, parseWaybillPhotos, MAX_WAYBILL_PHOTOS } from '../common/waybill-photos';
 import { ProofOfDeliveryDto } from './dto/proof-of-delivery.dto';
 import { UpdateWaybillPhotosDto } from './dto/update-waybill-photos.dto';
 import { UpdateWaybillPricingDto, WaybillPricingField } from './dto/update-waybill-pricing.dto';
@@ -1292,6 +1293,7 @@ export class WaybillsService {
     const result = await this.dataSource.transaction(async manager => {
       // Use the same lock as plan edits, so a handover cannot overwrite a newer plan.
       await manager.getRepository(WaybillEntity).findOne({ where: { id, deleted_at: IsNull() }, lock: { mode: 'pessimistic_write' } });
+      await reportTask(manager, id, dto, currentUser);
       return this.withManager(manager).performUpdateStatus(id, dto, currentUser, vendorIds);
     });
     await Promise.all([...vendorIds].map(vendorId => this.vendorsService.refreshPayableBalance(vendorId)));
@@ -1896,6 +1898,8 @@ export class WaybillsService {
             ? `${tripHistory.length} chuyến · ${allocatedPackages} kiện đã phân xe`
             : 'Chưa phân xe',
           trip_history: tripHistory,
+          delivered_packages: waybillSplits.filter(part => part.load_status === WaybillSplitLoadStatus.DELIVERED)
+            .reduce((sum, part) => sum + Number(part.package_count), 0),
           delivery_runs: runs.get(waybill.id) ?? [],
         }];
       }
@@ -3886,12 +3890,16 @@ export class WaybillsService {
     Object.assign(waybill, { updated_by: currentUser.id, note: dto.note ?? waybill.note });
     if (dto.status === WaybillStatus.OUT_FOR_DELIVERY) waybill.last_delivery_failure_reason = null;
     if (dto.status === WaybillStatus.RETURNED) waybill.last_delivery_failure_reason = dto.failure_reason!.trim();
-    if (dto.delivery_photo_url) waybill.delivery_photo_url = normalizeWaybillPhotos(dto.delivery_photo_url);
+    if (dto.delivery_photo_url) {
+      const combined = parseWaybillPhotos([waybill.delivery_photo_url, normalizeWaybillPhotos(dto.delivery_photo_url)].filter(Boolean).join('|'));
+      waybill.delivery_photo_url = combined.slice(-MAX_WAYBILL_PHOTOS).join('|') || null;
+    }
 
     const allSplits = await this.splitsRepository.find({ where: { waybill_id: String(waybill.id) } });
     const totalPackages = this.resolveTotalPackages(waybill);
     const allocatedPackages = allSplits.reduce((sum, split) => sum + Number(split.package_count ?? 0), 0);
-    if (allocatedPackages >= totalPackages) {
+    if (allocatedPackages > totalPackages) throw new ConflictException('Tổng kiện vượt số kiện của bill. Cần đối chiếu trước khi báo phát.');
+    if (allocatedPackages === totalPackages) {
       const allDelivered = allSplits.length > 0
         && allSplits.every((split) => split.load_status === WaybillSplitLoadStatus.DELIVERED);
       const allFinished = allSplits.length > 0
@@ -3919,8 +3927,10 @@ export class WaybillsService {
       {
         split_status: { old_value: previousSplitStatus || null, new_value: splitStatus },
         trip_id: { old_value: dto.trip_id || null, new_value: dto.trip_id || null },
+        split_ids: { old_value: null, new_value: splits.map((split) => String(split.id)) },
+        split_packages: { old_value: null, new_value: splits.reduce((sum, part) => sum + part.package_count, 0) },
+        ...(dto.delivery_run_id ? { delivery_run_id: { old_value: null, new_value: dto.delivery_run_id } } : {}),
         ...(dto.status === WaybillStatus.RETURNED ? {
-          split_ids: { old_value: null, new_value: splits.map((split) => String(split.id)) },
           failure_reason: { old_value: null, new_value: dto.failure_reason!.trim() },
         } : {}),
       },

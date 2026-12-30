@@ -875,6 +875,11 @@ export function resolveBillingQtyDetail(waybill: WaybillInventoryItem): string {
 
 export function resolveOrderStatusBadge(waybill: WaybillInventoryItem) {
   const status = String(waybill.current_state || waybill.status || '').toUpperCase();
+  const delivered = waybill.delivered_packages ?? 0;
+  const total = Number(waybill.order_total_packages ?? waybill.package_count);
+  if (delivered > 0 && delivered < total && !['CANCELLED', 'DELIVERED'].includes(status)) {
+    return { label: 'Phát một phần · ' + delivered + '/' + total, className: 'bg-amber-50 text-amber-800 border-amber-200' };
+  }
   if (status === 'RECEIVED') {
     return { label: 'Đơn cần lấy', className: 'bg-blue-50 text-blue-800 border-blue-200' };
   }

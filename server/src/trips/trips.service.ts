@@ -1032,7 +1032,7 @@ export class TripsService {
         row.loaded_at = row.loaded_at ?? now;
 
         if (item.package_count !== undefined) {
-          const waybill = await waybillsRepository.findOne({ where: { id: String(item.waybill_id) } });
+          const waybill = await waybillsRepository.findOne({ where: { id: String(item.waybill_id) }, ...(manager ? { lock: { mode: 'pessimistic_write' as const } } : {}) });
           if (!waybill) throw new NotFoundException(`Waybill ${item.waybill_id} not found`);
           const splits = await waybillSplitsRepository.find({ where: { waybill_id: String(item.waybill_id) } });
           const tripSplits = splits.filter((split) => String(split.trip_id) === String(trip.id));
@@ -1046,16 +1046,20 @@ export class TripsService {
             throw new BadRequestException(`Waybill ${item.waybill_id} can carry at most ${maxForTrip} packages on this trip`);
           }
 
-          tripSplits[0].package_count = item.package_count;
-          tripSplits[0].loading_position = item.loading_position;
-          await waybillSplitsRepository.save(tripSplits[0]);
-          if (tripSplits.length > 1) {
-            await waybillSplitsRepository.delete({ id: In(tripSplits.slice(1).map((split) => split.id)) });
+          const sameQuantity = tripSplits.reduce((sum, part) => sum + Number(part.package_count), 0) === item.package_count;
+          if (!sameQuantity && (tripSplits.length > 1 || tripSplits.some(part => part.delivery_dispatch ||
+            [WaybillSplitLoadStatus.OUT_FOR_DELIVERY, WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(part.load_status)))) {
+            throw new ConflictException('Đơn đã tách hoặc bàn giao. Không thể đổi tổng kiện từ bảng kê đường trục.');
+          }
+          for (const part of tripSplits) {
+            if (!sameQuantity) part.package_count = item.package_count;
+            part.loading_position = item.loading_position;
+            await waybillSplitsRepository.save(part);
           }
 
           row.dispatch_fields = { ...(row.dispatch_fields ?? {}), so_luong: String(item.package_count) };
           const totalAllocated = allocatedElsewhere + item.package_count;
-          if (totalAllocated < totalPackages) {
+          if (!sameQuantity && totalAllocated < totalPackages) {
             waybill.current_state = WaybillState.IN_WAREHOUSE;
             waybill.current_hub_id = String(trip.start_hub_id ?? waybill.origin_hub_id);
           }

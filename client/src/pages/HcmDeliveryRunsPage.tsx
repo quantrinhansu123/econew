@@ -1,3 +1,4 @@
+import UpdateDeliveryStatusDialog, { type StatusTarget } from './delivery/last-mile/dialogs/UpdateDeliveryStatusDialog';
 import type { LastMileWaybill } from './delivery/last-mile/types';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -152,6 +153,7 @@ export default function HcmDeliveryRunsPage() {
   const [editingExpense, setEditingExpense] = useState<string | null>(null);
   const readySection = useRef<HTMLElement>(null);
   const createSection = useRef<HTMLElement>(null);
+  const [report, setReport] = useState<StatusTarget | null>(null);
   const [printing, setPrinting] = useState(false);
   const [noteEdit, setNoteEdit] = useState<{ runId: string; value: string } | null>(null);
   const noteDraft = noteEdit?.runId === runId ? noteEdit.value : null;
@@ -510,7 +512,13 @@ export default function HcmDeliveryRunsPage() {
             await apiRequest(`/delivery-runs/${run.id}`, { method: 'PATCH', body });
             setEditingRun(null);
           }, 'Đã lưu thông tin chuyến.')} />}
-        <TaskTable tasks={run.tasks} selected={selectedReleases} onToggle={canChangeTasks ? (key) => setLoadedSelection(toggle(loadedSelection, key)) : undefined}
+        <TaskTable tasks={run.tasks}
+          onReport={run.departed_at && (manage || Boolean(role & 4)) ? task => {
+            setActionError('');
+            setReport({ ...task, id: task.waybill_id, current_state: 'OUT_FOR_DELIVERY',
+              delivery_assignment_type: run.assignment_type, trip_package_count: task.package_count,
+              delivery_photo_url: null, delivery_runs: [{run_id: String(run.id), package_count: task.package_count, status: 'OUT_FOR_DELIVERY'}] });
+          } : undefined} selected={selectedReleases} onToggle={canChangeTasks ? (key) => setLoadedSelection(toggle(loadedSelection, key)) : undefined}
           onAll={canChangeTasks ? () => setLoadedSelection(selectedReleases.length === releasableKeys.length ? [] : releasableKeys) : undefined}
           onAction={canChangeTasks ? (key) => releaseTasks([key]) : undefined} actionLabel="Nhả đơn" busy={busy}
           canActOnTask={(task) => releasableKeys.includes(task.task_key)}
@@ -594,6 +602,21 @@ export default function HcmDeliveryRunsPage() {
       {!readyItems.length && <p className="text-sm text-muted-foreground">Chưa có vận đơn phù hợp.</p>}
       <Pager page={readyPage} more={ready.data.has_more} change={setReadyPage} /></>}
     </section>}
+    {report && <UpdateDeliveryStatusDialog waybill={report} isSubmitting={busy} error={actionError}
+      onClose={() => { if (!busy) { setReport(null); setActionError(''); } }}
+      onConfirm={(status, photos, _assignment, failureReason) => {
+        if (status === 'OUT_FOR_DELIVERY' || busy) return;
+        void mutate(async () => {
+          await apiRequest('/waybills/' + report.id + '/status', { method: 'PATCH', body: {
+            status, delivery_run_id: report.delivery_runs?.[0]?.run_id,
+            split_id: report.split_id ? String(report.split_id) : undefined,
+            trip_id: report.trip_id ? String(report.trip_id) : undefined,
+            delivery_photo_url: photos, failure_reason: failureReason,
+          } });
+          setReport(null);
+          setLoadedSelection([]);
+        }, 'Đã ghi nhận kết quả giao hàng.');
+      }} />}
     {run && printing && <DeliveryDispatchManifestDialog open showPricing={false} onClose={() => setPrinting(false)} runInfo={{ id: run.id, note: run.manifest_note, code: `BKPHAT-HCM-${run.id}`, departure: run.departed_at || run.planned_departure_at }} waybills={run.tasks.map((task) => ({
       ...task, id: task.waybill_id, task_id: task.task_key, trip_package_count: task.package_count,
       delivery_runs: [{ run_id: String(run.id), license_plate: run.license_plate, driver_name: run.driver_name,
@@ -668,9 +691,10 @@ function Pager({ page, more, change }: { page: number; more: boolean; change: (p
   return <div className="flex items-center justify-end gap-2 px-3 py-2 text-sm"><button type="button" className={buttonClass} disabled={page === 1} onClick={() => change(page - 1)}>Trang trước</button><span>Trang {page}</span><button type="button" className={buttonClass} disabled={!more} onClick={() => change(page + 1)}>Trang sau</button></div>;
 }
 
-function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, busy, quantities, onQuantity, onSaveQuantity, canActOnTask }: {
+function TaskTable({ tasks, onReport, selected, onToggle, onAll, onAction, actionLabel, busy, quantities, onQuantity, onSaveQuantity, canActOnTask }: {
   tasks: RunTask[]; selected: string[]; onToggle?: (key: string) => void; onAll?: () => void; onAction?: (key: string) => void; actionLabel: string; busy: boolean;
   quantities: Record<string, string>; onQuantity?: (key: string, value: string) => void; onSaveQuantity?: (key: string) => void;
+  onReport?: (task: RunTask) => void;
   canActOnTask?: (task: RunTask) => boolean;
 }) {
   if (!tasks.length) return null;
@@ -681,7 +705,7 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
       {onToggle && <th className="px-3 py-2"><input type="checkbox" aria-label="Chọn tất cả trên trang" checked={selectable.length > 0 && selectable.every((task) => selected.includes(task.task_key))} onChange={onAll} disabled={busy || !selectable.length} /></th>}
       <th className="px-3 py-2">Mã bill</th><th className="px-3 py-2">Người nhận</th><th className="px-3 py-2">Địa chỉ</th><th className="px-3 py-2">Kiện thực xếp</th>
       {showCollection && <><th className="px-3 py-2 text-right">COD</th><th className="px-3 py-2 text-right">Phải thu khi phát</th></>}
-      <th className="px-3 py-2">Trạng thái giao</th>{onAction && <th className="px-3 py-2">Thao tác</th>}
+      <th className="px-3 py-2">Trạng thái giao</th>{(onAction || onReport) && <th className="px-3 py-2">Thao tác</th>}
     </tr></thead>
     <tbody className="divide-y">{tasks.map((task) => <tr key={task.task_key}>
       {onToggle && <td className="px-3 py-2"><input aria-label={`Chọn ${task.waybill_code} (${task.task_key})`} type="checkbox" checked={selected.includes(task.task_key)} disabled={busy || canActOnTask?.(task) === false} onChange={() => onToggle(task.task_key)} /></td>}
@@ -706,7 +730,9 @@ function TaskTable({ tasks, selected, onToggle, onAll, onAction, actionLabel, bu
         <td className="whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums">{formatMoney(task.allocated_collect)}</td>
       </>}
       <td className="px-3 py-2"><TaskDeliveryStatus task={task} /></td>
-      {onAction && <td className="px-3 py-2">{canActOnTask?.(task) !== false && <button className={buttonClass} disabled={busy} onClick={() => onAction(task.task_key)}>{actionLabel}</button>}</td>}
+      {(onAction || onReport) && <td className="px-3 py-2"><div className="flex flex-wrap gap-2">
+        {onReport && task.delivery_status === 'OUT_FOR_DELIVERY' && <button type="button" disabled={busy} className={primaryClass} onClick={() => onReport(task)}>Giao hàng</button>}
+        {onAction && canActOnTask?.(task) !== false && <button className={buttonClass} disabled={busy} onClick={() => onAction(task.task_key)}>{actionLabel}</button>}</div></td>}
     </tr>)}</tbody>
   </table></div>;
 }

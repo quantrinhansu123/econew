@@ -80,8 +80,8 @@ export function hcmRunHistory(hub:string, page:number, filters:Filters, costs:bo
     FROM delivery_runs r LEFT JOIN vendors v ON v.id=r.vendor_id
     CROSS JOIN LATERAL (
       SELECT count(DISTINCT a.waybill_id)::int AS bill_count, coalesce(sum(a.package_count),0)::int AS package_count,
-        count(*) FILTER (WHERE coalesce(s.load_status::text,w.current_state::text)='DELIVERED')::int AS delivered_count,
-        count(*) FILTER (WHERE coalesce(s.load_status::text,w.current_state::text)='RETURNED')::int AS failed_count
+        count(*) FILTER (WHERE coalesce(a.report_status,s.load_status::text,CASE WHEN a.task_key NOT LIKE 'split:%' THEN w.current_state::text END)='DELIVERED')::int AS delivered_count,
+        count(*) FILTER (WHERE coalesce(a.report_status,s.load_status::text,CASE WHEN a.task_key NOT LIKE 'split:%' THEN w.current_state::text END)='RETURNED')::int AS failed_count
         ${revenue ? `, coalesce(sum(
           round(coalesce(w.freight_amount,w.cost_amount,0)*least(al.prior+a.package_count,greatest(w.package_count,1))/greatest(w.package_count,1)) -
           round(coalesce(w.freight_amount,w.cost_amount,0)*least(al.prior,greatest(w.package_count,1))/greatest(w.package_count,1))),0) AS receivable` : ''}
