@@ -552,7 +552,8 @@ export class WaybillsService {
         relations: ['trip'],
       });
       const hasCallableTrip = activeDeliverySplits.some((split) => (
-        [TripStatus.IN_TRANSIT, TripStatus.ARRIVED].includes(split.trip?.status as TripStatus)
+        ([TripStatus.IN_TRANSIT, TripStatus.ARRIVED].includes(split.trip?.status as TripStatus)
+          || (split.trip?.status === TripStatus.COMPLETED && split.load_status === WaybillSplitLoadStatus.ARRIVED))
         && ![WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(split.load_status)
       ));
       if (!hasCallableTrip) {
@@ -763,6 +764,9 @@ export class WaybillsService {
         .where('waybill.current_state = :state', { state: WaybillStatus.AT_DEST_HUB })
         .orWhere('scheduled_trip.status IN (:...callableTripStatuses)', {
           callableTripStatuses: [TripStatus.IN_TRANSIT, TripStatus.ARRIVED],
+        })
+        .orWhere('(scheduled_trip.status = :completedTrip AND scheduled_split.load_status = :arrivedSplit)', {
+          completedTrip: TripStatus.COMPLETED, arrivedSplit: WaybillSplitLoadStatus.ARRIVED,
         })))
       .andWhere('waybill.delivery_preparation_status = :scheduled', { scheduled: 'SCHEDULED' })
       .andWhere('waybill.delivery_scheduled_at <= :cutoff', { cutoff })
@@ -3859,7 +3863,12 @@ export class WaybillsService {
     }
 
     const trip = dto.trip_id ? await this.tripsRepository.findOne({ where: { id: String(dto.trip_id) } }) : null;
-    if (dto.trip_id ? trip?.status !== TripStatus.ARRIVED
+    // A closed line-haul can still have arrived packages awaiting last-mile delivery.
+    // Accept only a specific portion and the next valid transition, never the entire trip.
+    const eligibleCompletedSplit = trip?.status === TripStatus.COMPLETED && dto.split_id && splits.length === 1
+      && splits[0].load_status === (dto.status === WaybillStatus.OUT_FOR_DELIVERY
+        ? WaybillSplitLoadStatus.ARRIVED : WaybillSplitLoadStatus.OUT_FOR_DELIVERY);
+    if (dto.trip_id ? trip?.status !== TripStatus.ARRIVED && !eligibleCompletedSplit
       : splits.some((split) => ![WaybillSplitLoadStatus.ARRIVED, WaybillSplitLoadStatus.OUT_FOR_DELIVERY,
         WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(split.load_status))) {
       throw new BadRequestException('Delivery can only be updated after the trip arrives');

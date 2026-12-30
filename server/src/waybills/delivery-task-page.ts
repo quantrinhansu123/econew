@@ -23,7 +23,7 @@ export function buildDeliveryTaskPageQuery(
   const finished = [WaybillStatus.DELIVERED, WaybillStatus.RETURNED];
   const includeFinished = finished.some((status) => requestedStatuses.includes(status));
   const activeWaybillStates = [WaybillStatus.AT_DEST_HUB, WaybillStatus.OUT_FOR_DELIVERY, ...(includeFinished ? finished : [])];
-  const arrivedTripStates = [TripStatus.ARRIVED, ...(includeFinished ? [TripStatus.COMPLETED] : [])];
+  const arrivedTripStates = [TripStatus.ARRIVED, TripStatus.COMPLETED];
   const activeTripStates = [TripStatus.IN_TRANSIT, ...arrivedTripStates];
   const qualifyingTripStates = !requestedStatuses.length || requestedStatuses.includes(WaybillStatus.IN_TRANSIT)
     ? activeTripStates
@@ -47,7 +47,9 @@ export function buildDeliveryTaskPageQuery(
       FROM scoped_waybills waybill
       JOIN waybill_splits split ON split.waybill_id = waybill.id
       LEFT JOIN trips trip ON trip.id = split.trip_id
-      WHERE (trip.status::text = ANY(${activeTrips}) OR (split.trip_id IS NULL AND split.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}' AND split.load_status IN (
+      WHERE ((trip.status::text = ANY(${activeTrips}) AND (trip.status <> '${TripStatus.COMPLETED}'
+        OR split.load_status IN ('ARRIVED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED')))
+        OR (split.trip_id IS NULL AND split.carrier_label = '${HCM_LOCAL_SPLIT_LABEL}' AND split.load_status IN (
         '${WaybillSplitLoadStatus.ARRIVED}', '${WaybillSplitLoadStatus.OUT_FOR_DELIVERY}',
         '${WaybillSplitLoadStatus.DELIVERED}', '${WaybillSplitLoadStatus.RETURNED}')))
         ${includeFinished ? '' : `AND split.load_status NOT IN ('${WaybillSplitLoadStatus.DELIVERED}', '${WaybillSplitLoadStatus.RETURNED}')`}

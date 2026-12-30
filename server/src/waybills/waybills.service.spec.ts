@@ -2374,6 +2374,42 @@ describe('WaybillsService', () => {
     expect(tripsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ status: TripStatus.COMPLETED }));
   });
 
+  it('hands over the last 1/107 packages and reports it without reopening the completed line-haul', async () => {
+    const bill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB,
+      delivery_preparation_status: 'READY', package_count: 107 });
+    const delivered = { id: '4002', waybill_id: '1', trip_id: '464', package_count: 106, load_status: WaybillSplitLoadStatus.DELIVERED };
+    const pending = { id: '4037', waybill_id: '1', trip_id: '471', package_count: 1, load_status: WaybillSplitLoadStatus.ARRIVED };
+    waybillsRepository.findOne.mockResolvedValue(bill);
+    splitsRepository.find.mockImplementation(async ({ where }: any) => where.id ? [pending] : [delivered, pending]);
+    tripsRepository.findOne.mockResolvedValue({ id: '471', status: TripStatus.COMPLETED });
+    const part = { trip_id: '471', split_id: '4037' };
+    await dataSource.transaction((tx: any) => service.handoverDeliveryRun(tx, [{ ...part, waybill_id: '1' }], {
+      assignment_type: 'INTERNAL', driver_id: null, truck_id: null, vendor_id: null, driver_name: 'Driver', license_plate: '51A',
+    }, manager));
+    expect(pending.load_status).toBe(WaybillSplitLoadStatus.OUT_FOR_DELIVERY);
+    expect(bill.current_state).not.toBe(WaybillStatus.DELIVERED);
+    await service.updateStatus('1', { ...part, status: WaybillStatus.DELIVERED,
+      delivery_photo_url: 'https://example.com/proof.jpg' }, manager);
+    expect(bill.current_state).toBe(WaybillStatus.DELIVERED);
+    expect(pending.load_status).toBe(WaybillSplitLoadStatus.DELIVERED);
+    expect(delivered.package_count).toBe(106);
+    expect(tripsRepository.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [TripStatus.COMPLETED, WaybillSplitLoadStatus.ARRIVED, '1'],
+    [TripStatus.COMPLETED, WaybillSplitLoadStatus.DELIVERED, '1'],
+    [TripStatus.COMPLETED, WaybillSplitLoadStatus.OUT_FOR_DELIVERY, undefined],
+    [TripStatus.IN_TRANSIT, WaybillSplitLoadStatus.OUT_FOR_DELIVERY, '1'],
+  ])('refuses invalid reports on %s / %s with split %s', async (status, load_status, split_id) => {
+    waybillsRepository.findOne.mockResolvedValue(makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB }));
+    splitsRepository.find.mockResolvedValue([{ id: '1', trip_id: '471', package_count: 1, load_status }]);
+    tripsRepository.findOne.mockResolvedValue({ id: '471', status });
+    await expect(service.updateStatus('1', { trip_id: '471', split_id, status: WaybillStatus.DELIVERED,
+      delivery_photo_url: 'https://example.com/proof.jpg' }, manager)).rejects.toThrow('Delivery can only be updated');
+    expect(splitsRepository.save).not.toHaveBeenCalled();
+  });
+
   it('reports delivery of an HCM-only split while the remaining packages stay at the hub', async () => {
     const waybill = makeWaybill({ current_state: WaybillStatus.AT_DEST_HUB, status: WaybillStatus.AT_DEST_HUB, package_count: 5 });
     const loaded = { id: '11', waybill_id: '1', trip_id: null, carrier_label: 'Giao hàng HCM',

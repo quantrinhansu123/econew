@@ -38,8 +38,9 @@ export class DeliveryRunsService {
 
   async ready(user: UserEntity, q = '', page = 1, status = '') {
     const hub = await this.hub(this.source.manager, user);
-    const filter = ['DELIVERED', 'AT_DEST_HUB', 'IN_TRANSIT'].includes(status) ? status : '';
-    const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100), Math.max(0, Math.min(1000, page - 1)) * 50, filter);
+    const filter = ['DELIVERED', 'AT_DEST_HUB', 'IN_TRANSIT', 'REVIEW'].includes(status) ? status : '';
+    const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100),
+      Math.max(0, Math.min(1000, page - 1)) * 50, filter, null, true);
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
   }
 
@@ -88,7 +89,7 @@ export class DeliveryRunsService {
         AND x.waybill_id IN (SELECT waybill_id FROM delivery_run_tasks WHERE run_id=$1 AND released_at IS NULL)
     )` : '';
     const [tasks, expenses] = await Promise.all([
-      this.source.query<RunManifestTask[]>(`${allocation}
+      this.source.query<(RunManifestTask & Pick<RunTask, 'task_key' | 'waybill_id'>)[]>(`${allocation}
         SELECT a.id, a.task_key, a.waybill_id, a.split_id, a.trip_id, a.package_count, a.handed_over_at, w.waybill_code,
         w.package_count AS order_total_packages, w.sent_date::text, w.created_at, w.sender_info, w.receiver_info,
         w.noi_dung, w.noi_den, w.weight, w.the_tich_m3, w.volumetric_weight, w.cargo_items AS bill_cargo,
@@ -127,7 +128,14 @@ export class DeliveryRunsService {
       this.canSeeCosts(user) ? this.source.query(`SELECT e.*, pr.request_code, pr.status AS proposal_status, pr.rejected_reason
         FROM delivery_run_expenses e LEFT JOIN payment_requests pr ON pr.id = e.payment_request_id WHERE e.run_id = $1 ORDER BY e.id`, [id]) : [],
     ]);
-    return { ...run, tasks: tasks.map(runManifestTask), expenses };
+    const pending = !run.departed_at && tasks.length
+      ? await findHcmReadyTasks(this.source.manager, hub, tasks.map(t => t.task_key), id,
+        '', 0, '', tasks.map(t => t.waybill_id), true)
+      : [];
+    const reasons = new Map(pending.map(task => [task.task_key, task.review_reason]));
+    return { ...run, tasks: tasks.map(task => ({
+      ...runManifestTask(task), review_reason: reasons.get(task.task_key),
+    })), expenses };
   }
 
   update(id: string, dto: UpdateDeliveryRunDto, user: UserEntity) {

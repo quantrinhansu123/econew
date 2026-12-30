@@ -62,6 +62,7 @@ interface RunTask extends Partial<LastMileWaybill> {
   waybill_code: string;
   package_count: number;
   available_packages?: number;
+  review_reason?: string | null;
   receiver_name?: string;
   receiver_phone?: string;
   receiver_address?: string;
@@ -286,9 +287,10 @@ export default function HcmDeliveryRunsPage() {
 
   function quantitiesFor(keys: string[], counts: Record<string, string>, tasks: RunTask[]) {
     return keys.flatMap((task_key) => {
+      const task = tasks.find((item) => item.task_key === task_key);
+      if (task?.review_reason) throw new Error(`${task.waybill_code} cần đối chiếu. ${task.review_reason}.`);
       if (!(task_key in counts)) return [];
       const package_count = Number(counts[task_key]);
-      const task = tasks.find((item) => item.task_key === task_key);
       const max = task?.available_packages ?? task?.package_count;
       if (!Number.isInteger(package_count) || package_count < 1 || (max != null && package_count > max)) {
         throw new Error(`Số kiện thực xếp của ${task?.waybill_code ?? selectedTasks[task_key] ?? task_key} phải từ 1${max == null ? '' : ` đến ${max}`}.`);
@@ -321,6 +323,8 @@ export default function HcmDeliveryRunsPage() {
   const selectedReleases = loadedSelection.filter((key) => releasableKeys.includes(key));
   const toggle = (keys: string[], id: string) => keys.includes(id) ? keys.filter((key) => key !== id) : [...keys, id];
   const readyItems = ready.data?.items ?? [];
+  const selectableReady = readyItems.filter(task => !task.review_reason);
+  const reviewBills = [...new Set(run?.tasks.filter(task => task.review_reason).map(task => task.waybill_code))];
   const unsavedCounts = run?.tasks.filter((task) => task.task_key in loadedCounts && Number(loadedCounts[task.task_key]) !== task.package_count) || [];
 
   function saveLoadedQuantity(key: string) {
@@ -496,12 +500,15 @@ export default function HcmDeliveryRunsPage() {
             {canChangeTasks && selectedReleases.length > 0 && <button className={buttonClass} disabled={busy} onClick={() => releaseTasks(selectedReleases)}>Nhả {selectedReleases.length} dòng</button>}
             {canChangeTasks && <button className={buttonClass} onClick={() => { setTargetRun(run.id); showReadyTasks(); }}><Plus size={15} /> Thêm đơn vào chuyến</button>}
             <button className={buttonClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0 || noteDraft !== null || selected.loading} onClick={() => setPrinting(true)}><Printer size={15} /> In bảng kê</button>
-            {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || unsavedCounts.length > 0 || run.tasks.some((task) => ['IN_TRANSIT', 'DEPARTED'].includes(task.delivery_status ?? ''))} onClick={() => setConfirm({
+            {manage && !run.departed_at && <button className={primaryClass} disabled={busy || !run.tasks.length || reviewBills.length > 0 || unsavedCounts.length > 0 || run.tasks.some((task) => ['IN_TRANSIT', 'DEPARTED'].includes(task.delivery_status ?? ''))} onClick={() => setConfirm({
               title: 'Bàn giao chuyến xe', message: `Bàn giao ${run.tasks.length} dòng hàng cho ${run.driver_name}?`,
               confirmLabel: 'Bàn giao', onConfirm: () => { setConfirm(null); return mutate(() => apiRequest(`/delivery-runs/${run.id}/handover`, { method: 'PATCH' }), 'Đã bàn giao chuyến.'); },
             })}><Truck size={15} /> Bàn giao</button>}
           </div>
         </div>
+        {reviewBills.length > 0 && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          Cần đối chiếu hoặc nhả các dòng bị cảnh báo trước khi bàn giao chuyến. Bill {reviewBills.join(', ')}.
+        </p>}
         {manage && noteDraft !== null ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
           event.preventDefault();
           void mutate(async () => {
@@ -578,6 +585,7 @@ export default function HcmDeliveryRunsPage() {
         <select className={`${inputClass} w-auto`} aria-label="Trạng thái đơn xếp xe" value={readyStatus} onChange={(event) => { setReadyStatus(event.target.value); setReadyPage(1); }}>
           <option value="">Tất cả đơn xếp xe</option>
           <option value="AT_DEST_HUB">Chờ xếp xe</option>
+          <option value="REVIEW">Cần đối chiếu</option>
           <option value="DELIVERED">Đã giao · bổ sung chuyến</option>
         </select>
       </div>
@@ -613,8 +621,9 @@ export default function HcmDeliveryRunsPage() {
       </div>}
       <LoadingNote state={ready} />
       {ready.data && <><TaskTable tasks={readyItems} selected={readySelection}
-        onToggle={(key) => updateReadySelection(readyItems.filter((task) => task.task_key === key), !selectedTasks[key])}
-        onAll={() => updateReadySelection(readyItems, !readyItems.every((task) => selectedTasks[task.task_key]))}
+        canActOnTask={task => !task.review_reason}
+        onToggle={(key) => updateReadySelection(selectableReady.filter((task) => task.task_key === key), !selectedTasks[key])}
+        onAll={() => updateReadySelection(selectableReady, !selectableReady.every((task) => selectedTasks[task.task_key]))}
         onAction={addRunId && !creating ? (key) => updateTasks(false, [key]) : undefined} actionLabel="Thêm" busy={busy}
         quantities={readyCounts} onQuantity={(key, value) => setReadyCounts((current) => ({ ...current, [key]: value }))} />
       {!readyItems.length && <p className="text-sm text-muted-foreground">Chưa có vận đơn phù hợp.</p>}
@@ -731,7 +740,7 @@ function TaskTable({ tasks, onReport, selected, onToggle, onAll, onAction, actio
       </td>
       <td className="px-3 py-2">{[task.receiver_name, task.receiver_phone].filter(Boolean).join(' · ')}</td><td className="px-3 py-2">{task.receiver_address}</td>
       <td className="px-3 py-2">
-        {onQuantity && (onSaveQuantity || selected.includes(task.task_key)) ? <div className="flex flex-wrap items-center gap-2">
+        {onQuantity && !task.review_reason && (onSaveQuantity || selected.includes(task.task_key)) ? <div className="flex flex-wrap items-center gap-2">
           <input type="number" min={1} max={task.available_packages ?? task.package_count} step={1} disabled={busy}
             aria-label={`Số kiện thực xếp ${task.waybill_code} (${task.task_key})`}
             className="h-9 w-20 rounded-lg border border-primary/30 bg-primary/5 px-2 text-right font-bold tabular-nums"
@@ -756,6 +765,10 @@ function TaskTable({ tasks, onReport, selected, onToggle, onAll, onAction, actio
 }
 
 function TaskDeliveryStatus({ task }: { task: RunTask }) {
+  if (task.review_reason) return <div className="min-w-40 max-w-72 text-amber-800">
+    <strong>Cần đối chiếu</strong>
+    <p className="text-xs">{task.review_reason}</p>
+  </div>;
   if (task.delivery_status === 'IN_TRANSIT' || task.delivery_status === 'DEPARTED') return <span>Xe đường trục đang chạy</span>;
   if (task.delivery_status === 'DELIVERED') return <span className="font-semibold text-emerald-700">Giao thành công</span>;
   if (task.delivery_status === 'RETURNED') return <div className="min-w-36 max-w-72 text-red-700">
