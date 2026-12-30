@@ -97,9 +97,10 @@ describe('manifest print Excel workbook', () => {
   });
 });
 
-it('prints the HCM note, actual COD and amount to collect as numeric cells, ignoring stale fields', () => {
+it.each([{ manifest_note: 'Liên hệ trước khi phát' }, { note: 'Liên hệ trước khi phát' }])(
+  'prints dispatch instructions, actual COD and collection amounts for %o', (notes) => {
   const manifest: LoadPlanningManifest = {
-    id: '333', manifest_note: 'Liên hệ trước khi phát', manifest_waybills: [{
+    id: '333', ...notes, manifest_waybills: [{
       waybill_id: 12, dispatch_fields: { cod: '999', collect_amount: 42 },
       waybill: { id: 12, waybill_code: 'ECOHAN112467', allocated_cod: 63848000, allocated_collect: 65848000 },
     }],

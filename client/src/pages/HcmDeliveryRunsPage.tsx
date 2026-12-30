@@ -11,7 +11,7 @@ import { formatAmountInput, formatAmountInputFromNumber, formatMoney, parseAmoun
 import DeliveryDispatchManifestDialog from './delivery/last-mile/dialogs/DeliveryDispatchManifestDialog';
 import { ConfirmDialog, type ConfirmDialogState } from '../components/ui/ConfirmDialog';
 import HcmRunCreateForm, { type RunOptions } from './delivery/hcm-runs/HcmRunCreateForm';
-import { fromHcmDepartureInput, toHcmDepartureInput } from './delivery/hcm-runs/hcmRunDeparture';
+import { formatRunTimestamp, fromHcmDepartureInput, toHcmDepartureInput } from './delivery/hcm-runs/hcmRunDeparture';
 import { RowActionsMenu, RowActionsMenuItem } from '../components/ui/RowActionsMenu';
 
 const codLabels = {
@@ -25,6 +25,8 @@ const codColors: Record<CodStatus, string> = {
 };
 
 interface Run {
+  created_at?: string;
+  updated_at?: string | null;
   cod_status?: CodStatus;
   driver_due?: number | string;
   cod_confirmed?: number | string;
@@ -196,6 +198,7 @@ export default function HcmDeliveryRunsPage() {
       const XLSX=await import('xlsx');
       const sheet=XLSX.utils.json_to_sheet(rows.map(item=>({
         'Chuyến':'HCM #'+item.id, 'Biển số':item.license_plate,'Tài xế':item.driver_name,
+        'Thời gian tạo':formatRunTimestamp(item.created_at), 'Cập nhật lần cuối':formatRunTimestamp(item.updated_at),
         'NCC':item.assignment_type==='INTERNAL'?'Nội bộ':item.vendor_name,'Khởi hành dự kiến':dateTime(item.planned_departure_at),
         'Đơn':item.bill_count,'Kiện':item.package_count,'Trạng thái':statusLabels[item.run_status || ''],
         ...(finance ? {
@@ -217,13 +220,13 @@ export default function HcmDeliveryRunsPage() {
         const header = sheet[XLSX.utils.encode_cell({ r: 0, c })];
         header.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '17457B' } } };
         const label = String(header.v);
-        return { wch: Math.max(label.length + 6, ['Tài xế', 'NCC', 'Xác nhận COD', 'Đề nghị'].includes(label) ? 28 : 18) };
+        return { wch: Math.max(label.length + 6, ['Tài xế', 'NCC', 'Xác nhận COD', 'Đề nghị', 'Thời gian tạo', 'Cập nhật lần cuối'].includes(label) ? 28 : 18) };
       });
       sheet['!rows'] = [{ hpt: 24 }];
       for (const [address, cell] of Object.entries(sheet)) {
         if (address.startsWith('!') || cell.t !== 'n') continue;
         const column = XLSX.utils.decode_cell(address).c;
-        if (column > 7) cell.z = '#,##0" đ"';
+        if (column > 9) cell.z = '#,##0" đ"';
       }
       const book=XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book,sheet,'Chuyến giao HCM');
@@ -419,9 +422,10 @@ export default function HcmDeliveryRunsPage() {
       </div>}
       <LoadingNote state={history} />
       {history.data && <><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm">
-        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế','NCC', ...(finance ? ['Lái xe phải thu', 'Xác nhận COD'] : []), 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewRevenue ? ['Phải thu cước'] : []), ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước','Đề nghị thanh toán'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
+        <thead className="bg-muted/40 text-xs text-muted-foreground"><tr>{['Chuyến', 'Xe / tài xế','Thời gian tạo','Cập nhật lần cuối','NCC', ...(finance ? ['Lái xe phải thu', 'Xác nhận COD'] : []), 'Giờ dự kiến', 'Đơn · kiện', 'Trạng thái', ...(viewRevenue ? ['Phải thu cước'] : []), ...(viewCosts ? ['Chi phí · đã chi', 'Cước chuyến', 'Thanh toán cước','Đề nghị thanh toán'] : []), ...(director ? ['Thao tác'] : [])].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
         <tr className="[&>th]:min-w-32 [&>th]:px-2 [&>th]:pb-2">
           <th>{field('run','Mã chuyến')}</th><th className="!min-w-48">{field('vehicle','Biển số, tài xế')}</th>
+          <th/><th/>
           <th>{field('vendor','Tên NCC')}</th>
           {finance && <><th/><th className="!min-w-52">{field('cod_status','Trạng thái xác nhận COD',codLabels)}</th></>}
           <th/>
@@ -434,7 +438,10 @@ export default function HcmDeliveryRunsPage() {
         </tr></thead>
         <tbody className="divide-y">{history.data.items.map((item) => <tr key={item.id} className={runId === item.id ? 'bg-primary/5' : undefined}>
           <td className="px-3 py-2"><button type="button" onClick={() => selectRun(item.id)} className="font-black text-primary underline">HCM #{item.id}</button></td>
-          <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}</td><td className="px-3 py-2"><span>{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
+          <td className="px-3 py-2 font-semibold">{item.license_plate} · {item.driver_name}</td>
+          <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatRunTimestamp(item.created_at)}</td>
+          <td className="whitespace-nowrap px-3 py-2 tabular-nums">{formatRunTimestamp(item.updated_at)}</td>
+          <td className="px-3 py-2"><span>{item.assignment_type === 'INTERNAL' ? 'Nội bộ' : item.vendor_name || 'Đối tác'}</span></td>
           {finance && <>
             <td className="whitespace-nowrap px-3 py-2 font-semibold tabular-nums">
               {item.driver_due == null ? '—' : formatMoney(item.driver_due)}
@@ -477,7 +484,11 @@ export default function HcmDeliveryRunsPage() {
       {run && <>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-black">HCM #{run.id} · {run.license_plate} · {run.driver_name} · {run.tasks.reduce((sum, task) => sum + task.package_count, 0)} kiện</h2>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="mr-2 text-xs leading-5 tabular-nums text-muted-foreground">
+              <div>Thời gian tạo <strong className="text-foreground">{formatRunTimestamp(run.created_at)}</strong></div>
+              <div>Cập nhật lần cuối <strong className="text-foreground">{formatRunTimestamp(run.updated_at)}</strong></div>
+            </div>
             {manage && <button type="button" className={buttonClass} disabled={busy || noteDraft !== null} onClick={() => setNoteEdit({ runId, value: run.manifest_note ?? '' })}>
               <Pencil size={15} /> Ghi chú bảng kê
             </button>}
@@ -494,8 +505,14 @@ export default function HcmDeliveryRunsPage() {
         {manage && noteDraft !== null ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
           event.preventDefault();
           void mutate(async () => {
-            await apiRequest(`/delivery-runs/${run.id}`, { method: 'PATCH', body: { manifest_note: noteDraft.trim() } });
-            setNoteEdit(null);
+            const path = `/delivery-runs/${run.id}`;
+            const note = noteDraft.trim();
+            await apiRequest(path, { method: 'PATCH', body: { manifest_note: note } });
+            const saved = await apiRequest<RunDetails>(path, { cache: 'no-store' });
+            if (String(saved.id) !== String(run.id) || (saved.manifest_note ?? '') !== note) {
+              throw new Error('Chưa xác nhận được ghi chú đã lưu. Hãy kiểm tra lại chuyến trước khi in.');
+            }
+            setNoteEdit(current => current?.runId === runId ? null : current);
           }, 'Đã lưu ghi chú bảng kê.');
         }}>
           <label className="flex-1 text-xs font-bold">Ghi chú in trên bảng kê
@@ -503,7 +520,8 @@ export default function HcmDeliveryRunsPage() {
               onChange={(event) => setNoteEdit({ runId, value: event.target.value })} placeholder="Nhập hướng dẫn cho chuyến này…"
               className="mt-1 block w-full min-w-56 rounded-lg border border-border px-3 py-2 text-sm font-normal focus:ring-2 focus:ring-primary/30" />
           </label>
-          <button className={primaryClass} type="submit" disabled={busy}>Lưu ghi chú</button>
+          {actionError && <span role="alert" className="text-sm text-red-700">{actionError}</span>}
+          <button className={primaryClass} type="submit" disabled={busy}>{busy ? 'Đang lưu…' : 'Lưu ghi chú'}</button>
           <button className={buttonClass} type="button" disabled={busy} onClick={() => setNoteEdit(null)}>Hủy</button>
         </form> : run.manifest_note && <p className="whitespace-pre-wrap break-words rounded-lg bg-amber-50 px-3 py-2 text-sm"><strong>Ghi chú bảng kê: </strong>{run.manifest_note}</p>}
         {editingRun?.id === run.id && <EditRunForm run={editingRun} drivers={options.data?.drivers ?? []} canEditDriver={manage}
@@ -744,6 +762,9 @@ function TaskDeliveryStatus({ task }: { task: RunTask }) {
     <span className="font-semibold">Giao không thành công</span>
     <p className="break-words text-xs">{task.delivery_failure_reason || 'Chưa có lý do ghi nhận'}</p>
   </div>;
+  if (task.task_key.startsWith('split:') && task.split_id === null) {
+    return <span className="font-semibold text-amber-800">Cần đối chiếu phần hàng</span>;
+  }
   if (task.delivery_status === 'HANDED_OVER') return <span>Đã bàn giao</span>;
   if (task.delivery_status === 'OUT_FOR_DELIVERY') return <span className="font-semibold text-amber-700">Đang giao</span>;
   if (task.delivery_status === 'ARRIVED' || task.delivery_status === 'AT_DEST_HUB') return <span>Chờ giao</span>;

@@ -258,9 +258,10 @@ export function buildManifestPrintExcelWorkbook(
     plannedRows.push({ values: ['BẢNG KÊ PHÁT HÀNG ECO'], kind: 'title' });
     merges.push({ s: { r: titleRowIndex, c: 0 }, e: { r: titleRowIndex, c: lastColumnIndex } });
 
-    if (manifest.manifest_note) {
+    const note = (manifest.manifest_note ?? manifest.note)?.trim();
+    if (note) {
       const index = plannedRows.length;
-      plannedRows.push({ values: ['Ghi chú bảng kê: ' + manifest.manifest_note], kind: 'meta' });
+      plannedRows.push({ values: ['Ghi chú bảng kê: ' + note], kind: 'meta' });
       merges.push({ s: { r: index, c: 0 }, e: { r: index, c: lastColumnIndex } });
     }
     buildMetaRows(manifest, group).forEach((metaValues) => {

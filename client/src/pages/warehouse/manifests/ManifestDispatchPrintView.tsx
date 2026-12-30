@@ -28,6 +28,7 @@ const hubLabel = (
 
 export default function ManifestDispatchPrintView({ manifest, links, rows, visibleColumnIds, destinationHub: destinationHubOverride, destinationHubId }: Props) {
   const trip = manifestPrintTrip(manifest);
+  const note = (manifest.manifest_note ?? manifest.note)?.trim();
   const licensePlate = trip?.manual_license_plate?.trim() || trip?.truck?.bks?.trim() || trip?.truck?.license_plate?.trim() || '—';
   const carrier = trip?.vendor?.name || trip?.vendor?.code || trip?.truck?.vendor?.name || trip?.truck?.nha_xe || trip?.carrier_label?.trim() || trip?.driver_name || '—';
   const manifestCode = manifestPrintCode(manifest);
@@ -79,7 +80,7 @@ export default function ManifestDispatchPrintView({ manifest, links, rows, visib
             <span className="manifest-dispatch-print-meta-detail">{manifestCode}</span>
           </div>
         </div>
-        {manifest.manifest_note && <div className="manifest-dispatch-print-note"><strong>Ghi chú bảng kê: </strong>{manifest.manifest_note}</div>}
+        {note && <div className="manifest-dispatch-print-note"><strong>Ghi chú bảng kê: </strong>{note}</div>}
       </header>
 
       <div className="manifest-dispatch-sheet-scroll">
