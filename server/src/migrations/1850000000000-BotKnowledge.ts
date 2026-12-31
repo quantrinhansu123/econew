@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class BotKnowledge1847000000000 implements MigrationInterface {
-  name = 'BotKnowledge1847000000000';
+export class BotKnowledge1850000000000 implements MigrationInterface {
+  name = 'BotKnowledge1850000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
