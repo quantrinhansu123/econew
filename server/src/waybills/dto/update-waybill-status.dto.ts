@@ -17,6 +17,11 @@ export class UpdateWaybillStatusDto {
   @IsString()
   split_id?: string;
 
+  @ApiPropertyOptional({ description: 'Chuyến giao chặng cuối đã bàn giao' })
+  @IsOptional()
+  @IsString()
+  delivery_run_id?: string;
+
   @ApiPropertyOptional({ description: 'Version kế hoạch khi xác nhận bàn giao' })
   @IsOptional()
   @Type(() => Number)

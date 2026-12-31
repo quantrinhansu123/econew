@@ -17,6 +17,7 @@ export type DispatchPrintColumnId =
   | 'ngayHoanThanh'
   | 'keHoach'
   | 'tangHaThuKhach'
+  | 'phaiThuKhiPhat'
   | 'cuoc'
   | 'laiXeThuHo'
   | 'bcThuHo'
@@ -40,7 +41,7 @@ export interface DispatchPrintColumnDef {
   defaultVisible: boolean;
   required?: boolean;
   managerOnly?: boolean;
-  totalKey?: 'soLuong' | 'tangHaThuKhach' | 'cuoc' | 'kg' | 'm3';
+  totalKey?: 'soLuong' | 'tangHaThuKhach' | 'phaiThuKhiPhat' | 'cuoc' | 'kg' | 'm3';
 }
 
 export const DISPATCH_PRINT_COLUMN_DEFS: DispatchPrintColumnDef[] = [
@@ -60,6 +61,7 @@ export const DISPATCH_PRINT_COLUMN_DEFS: DispatchPrintColumnDef[] = [
   { id: 'ngayHoanThanh', label: 'Ngày hoàn thành', header: 'Ngày\nhoàn thành', cssClass: 'col-completion-date', align: 'center', defaultVisible: true },
   { id: 'keHoach', label: 'Kế hoạch', header: 'kế hoạch', cssClass: 'col-plan', defaultVisible: true },
   { id: 'tangHaThuKhach', label: 'COD', header: 'COD', cssClass: 'col-surcharge', align: 'right', defaultVisible: true, totalKey: 'tangHaThuKhach' },
+  { id: 'phaiThuKhiPhat', label: 'Phải thu khi phát', header: 'Phải thu khi phát', cssClass: 'col-surcharge', align: 'right', defaultVisible: false, totalKey: 'phaiThuKhiPhat' },
   { id: 'maBill', label: 'Mã Bill', header: 'Mã Bill', cssClass: 'col-bill', align: 'center', defaultVisible: true },
   { id: 'maVach', label: 'Mã vạch bill', header: 'Mã vạch bill', cssClass: 'col-barcode', align: 'center', defaultVisible: false },
   { id: 'hinhAnh', label: 'Hình ảnh', header: 'Hình ảnh', cssClass: 'col-images', align: 'center', defaultVisible: false },

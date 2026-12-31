@@ -209,6 +209,17 @@ describe('inventory display values', () => {
     })).toBe('127 kiện · Chuyến #41 · BKS 15H-29078 · 06/08 · Đang chạy');
   });
 
+  it('includes vendor, planned plate and the correct arrival for each split', () => {
+    const trip = { trip_id: '524', package_count: 3, license_plate: 'TEST', carrier_label: 'Vận tải A',
+      expected_arrival_time: '2026-12-31T18:15:00Z', arrival_time: '2026-12-31T20:45:00Z' };
+    const line = (status: string) => formatInventoryTripHistoryLine({ ...trip, status });
+    expect(line('PLANNED')).toContain('BKS TEST · NCC Vận tải A');
+    expect(line('PLANNED')).not.toContain('03:45');
+    expect(line('IN_TRANSIT')).toContain('Dự kiến đến 01:15 01/01/2027');
+    expect(line('ARRIVED')).toContain('Đã đến HUB · 03:45 01/01/2027');
+    expect(line('COMPLETED')).not.toContain('Dự kiến');
+  });
+
   it('labels a truck allocation without a trip as an orphan allocation', () => {
     expect(formatInventoryTripHistoryLine({
       split_id: 'split-1',

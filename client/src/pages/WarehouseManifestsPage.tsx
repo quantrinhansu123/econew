@@ -349,7 +349,7 @@ export default function WarehouseManifestsPage() {
   function openAdd() { setIsEditMode(false); setFormManifest(null); setFormState(toForm(null)); setIsFormOpen(true); }
   async function submitForm() {
     setIsSubmitting(true); setActionError('');
-    const body = { origin_hub_id: formState.origin_hub_id, dest_hub_id: formState.dest_hub_id, seal_code: formState.seal_code || undefined, note: formState.note || undefined };
+    const body = { origin_hub_id: formState.origin_hub_id, dest_hub_id: formState.dest_hub_id, seal_code: formState.seal_code || undefined, note: formState.note.trim() || (isEditMode ? '' : undefined) };
     try { if (isEditMode && formManifest) await apiRequest(`/manifests/${formManifest.id}`, { method: 'PATCH', body }); else await apiRequest('/manifests', { method: 'POST', body }); closeForm(); await fetchManifests(); }
     catch (err) { setActionError(err instanceof ApiError ? err.message : 'Không thể lưu bảng kê.'); }
     finally { setIsSubmitting(false); }

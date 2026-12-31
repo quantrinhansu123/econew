@@ -1,4 +1,6 @@
-import { hcmRunHistory } from './hcm-run-history';
+import { codCollectionSql } from '../finance/cod-collection-sql';
+import { runManifestTask, type RunManifestTask } from './run-manifest';
+import { allocatedTaskAmount, hcmRunHistory } from './hcm-run-history';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 import { Roles, hasRole, isManager } from '../common/roles';
@@ -36,8 +38,9 @@ export class DeliveryRunsService {
 
   async ready(user: UserEntity, q = '', page = 1, status = '') {
     const hub = await this.hub(this.source.manager, user);
-    const filter = ['DELIVERED', 'AT_DEST_HUB', 'IN_TRANSIT'].includes(status) ? status : '';
-    const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100), Math.max(0, Math.min(1000, page - 1)) * 50, filter);
+    const filter = ['DELIVERED', 'AT_DEST_HUB', 'IN_TRANSIT', 'REVIEW'].includes(status) ? status : '';
+    const rows = await findHcmReadyTasks(this.source.manager, hub, null, null, q.trim().slice(0, 100),
+      Math.max(0, Math.min(1000, page - 1)) * 50, filter, null, true);
     return { items: rows.slice(0, 50), has_more: rows.length > 50 };
   }
 
@@ -75,15 +78,38 @@ export class DeliveryRunsService {
   async detail(id: string, user: UserEntity) {
     const hub = await this.hub(this.source.manager, user);
     const run = await this.getRun(this.source.manager, id, hub);
+    const collections = isManager(user.role_mask) || hasRole(user.role_mask, Roles.ACCOUNTANT);
+    // Read all active assignments for the selected bills before filtering to this run.
+    const allocation = collections ? `WITH allocations AS (
+      SELECT x.id, sum(x.package_count) OVER (PARTITION BY x.waybill_id) AS assigned_count,
+        coalesce(sum(x.package_count) OVER (PARTITION BY x.waybill_id ORDER BY x.id
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prior
+      FROM delivery_run_tasks x JOIN delivery_runs dr ON dr.id=x.run_id
+      WHERE dr.hub_id=$2 AND dr.deleted_at IS NULL AND x.released_at IS NULL
+        AND x.waybill_id IN (SELECT waybill_id FROM delivery_run_tasks WHERE run_id=$1 AND released_at IS NULL)
+    )` : '';
     const [tasks, expenses] = await Promise.all([
-      this.source.query(`SELECT a.id, a.task_key, a.waybill_id, a.package_count, a.handed_over_at, w.waybill_code,
+      this.source.query<(RunManifestTask & Pick<RunTask, 'task_key' | 'waybill_id'>)[]>(`${allocation}
+        SELECT a.id, a.task_key, a.waybill_id, a.split_id, a.trip_id, a.package_count, a.handed_over_at, w.waybill_code,
+        w.package_count AS order_total_packages, w.sent_date::text, w.created_at, w.sender_info, w.receiver_info,
+        w.noi_dung, w.noi_den, w.weight, w.the_tich_m3, w.volumetric_weight, w.cargo_items AS bill_cargo,
+        s.cargo_items AS split_cargo, o.note AS order_note, CASE WHEN a.report_status IS NOT NULL THEN a.report_photos ELSE w.delivery_photo_url END AS delivery_photo_url,
+        coalesce(a.reported_at, w.delivery_time AT TIME ZONE 'UTC') AS delivery_time,
+        w.delivery_preparation_status, w.delivery_preparation_note, w.delivery_scheduled_at, w.delivery_hold_reason,
+        ${collections ? `${allocatedTaskAmount('coalesce(w.cod_amount,0)')} AS allocated_cod,
+          ${allocatedTaskAmount(codCollectionSql('w').collectAmountSql)} AS allocated_collect,` : ''}
+        w.note,
         COALESCE(s.package_count, GREATEST(COALESCE(w.package_count, 1), 1)) AS available_packages,
         w.receiver_name, w.receiver_phone, w.receiver_address,
-        CASE WHEN a.task_key LIKE 'split:%' THEN s.load_status ELSE w.current_state::text END AS delivery_status,
-        CASE WHEN s.load_status = 'RETURNED' THEN failure.reason
+        CASE WHEN a.report_status IS NOT NULL THEN a.report_status
+             WHEN a.task_key LIKE 'split:%' AND s.id IS NULL AND a.handed_over_at IS NOT NULL THEN 'HANDED_OVER'
+             WHEN a.task_key LIKE 'split:%' THEN s.load_status::text ELSE w.current_state::text END AS delivery_status,
+        CASE WHEN a.report_reason IS NOT NULL THEN a.report_reason WHEN s.load_status = 'RETURNED' THEN failure.reason
              WHEN a.task_key NOT LIKE 'split:%' AND w.current_state = 'RETURNED' THEN w.last_delivery_failure_reason END AS delivery_failure_reason
         FROM delivery_run_tasks a JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id
+        LEFT JOIN orders o ON o.id = w.order_id
+        ${collections ? 'JOIN allocations al ON al.id=a.id' : ''}
         LEFT JOIN LATERAL (
           SELECT COALESCE(log.changes #>> '{failure_reason,new_value}', log.changes #>> '{last_delivery_failure_reason,new_value}') AS reason
           FROM waybill_change_logs log
@@ -98,17 +124,28 @@ export class DeliveryRunsService {
             ))
           ORDER BY log.created_at DESC, log.id DESC LIMIT 1
         ) failure ON true
-        WHERE a.run_id = $1 AND a.released_at IS NULL ORDER BY a.id`, [id]),
+        WHERE a.run_id = $1 AND a.released_at IS NULL ORDER BY a.id`, collections ? [id, hub] : [id]),
       this.canSeeCosts(user) ? this.source.query(`SELECT e.*, pr.request_code, pr.status AS proposal_status, pr.rejected_reason
         FROM delivery_run_expenses e LEFT JOIN payment_requests pr ON pr.id = e.payment_request_id WHERE e.run_id = $1 ORDER BY e.id`, [id]) : [],
     ]);
-    return { ...run, tasks, expenses };
+    const pending = !run.departed_at && tasks.length
+      ? await findHcmReadyTasks(this.source.manager, hub, tasks.map(t => t.task_key), id,
+        '', 0, '', tasks.map(t => t.waybill_id), true)
+      : [];
+    const reasons = new Map(pending.map(task => [task.task_key, task.review_reason]));
+    return { ...run, tasks: tasks.map(task => ({
+      ...runManifestTask(task), review_reason: reasons.get(task.task_key),
+    })), expenses };
   }
 
   update(id: string, dto: UpdateDeliveryRunDto, user: UserEntity) {
     return this.source.transaction(async (manager) => {
       const hub = await this.hub(manager, user);
       const run = await this.getRun(manager, id, hub, true);
+      if (dto.manifest_note !== undefined) {
+        this.assertDispatchAccess(user);
+        await manager.query('UPDATE delivery_runs SET manifest_note = $2 WHERE id = $1', [id, dto.manifest_note?.trim() || null]);
+      }
       if (dto.planned_departure_at != null) {
         this.assertDispatchAccess(user);
         await manager.query('UPDATE delivery_runs SET planned_departure_at = $2 WHERE id = $1', [id, dto.planned_departure_at]);
@@ -290,7 +327,7 @@ export class DeliveryRunsService {
     // A run may contain hundreds of reported rows. Release and audit their links in one query.
     const released = await manager.query<{ task_key: string }[]>(`
       WITH reported AS (
-        SELECT a.id, CASE WHEN a.split_id IS NOT NULL THEN s.load_status ELSE w.current_state::text END AS status
+        SELECT a.id, CASE WHEN a.report_status IS NOT NULL THEN a.report_status WHEN a.split_id IS NOT NULL THEN s.load_status ELSE w.current_state::text END AS status
         FROM delivery_run_tasks a
         JOIN waybills w ON w.id = a.waybill_id
         LEFT JOIN waybill_splits s ON s.id = a.split_id AND s.waybill_id = a.waybill_id
@@ -315,7 +352,7 @@ export class DeliveryRunsService {
     const [reported] = await manager.query(`SELECT 1 FROM delivery_run_tasks a
       JOIN waybills w ON w.id = a.waybill_id LEFT JOIN waybill_splits s ON s.id = a.split_id
       WHERE a.run_id = $1 AND a.released_at IS NULL AND a.task_key = ANY($2::text[])
-        AND COALESCE(s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
+        AND COALESCE(a.report_status, s.load_status::text, w.current_state::text) IN ('DELIVERED', 'RETURNED') LIMIT 1`, [id, keys]);
     if (reported) throw new ConflictException('Có đơn đã báo phát, không thể nhả khỏi chuyến');
   }
 

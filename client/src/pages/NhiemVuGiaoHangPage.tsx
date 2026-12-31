@@ -1,3 +1,7 @@
+import { FilterSelect as MultiFilter } from '../components/ui/FilterSelect';
+import { deliveryStates, processingGroup, processingOptions, stockStates, stockSummary } from './delivery/last-mile/deliveryStock';
+import { tripProgress } from './delivery/last-mile/tripProgress';
+import { formatMoney } from '../lib/formatMoney';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -37,7 +41,7 @@ const normalizeStatus = (waybill: LastMileWaybill) => String(waybill.current_sta
 const normalizeList = <T,>(response: ListResponse<T> | T[]) =>
   Array.isArray(response) ? response : response.items || response.data || response.waybills || [];
 
-type DeliveryColumnId = 'waybill' | 'receiver' | 'sender' | 'phone' | 'address' | 'goods' | 'sentDate' | 'trip' | 'packages' | 'actualWeight' | 'cbm' | 'payment' | 'preparationNote' | 'status' | 'actions';
+type DeliveryColumnId = 'waybill' | 'receiver' | 'sender' | 'phone' | 'address' | 'goods' | 'sentDate' | 'trip' | 'tripProgress' | 'cod' | 'collect' | 'packages' | 'actualWeight' | 'cbm' | 'payment' | 'preparationNote' | 'status' | 'actions';
 
 const DELIVERY_COLUMNS: Array<{ id: DeliveryColumnId; label: string; width: string; required?: boolean }> = [
   { id: 'waybill', label: 'Vận đơn', width: 'minmax(145px,0.85fr)', required: true },
@@ -48,19 +52,23 @@ const DELIVERY_COLUMNS: Array<{ id: DeliveryColumnId; label: string; width: stri
   { id: 'goods', label: 'Nội dung hàng', width: 'minmax(150px,1fr)' },
   { id: 'sentDate', label: 'Ngày gửi bill', width: '100px' },
   { id: 'trip', label: 'Chuyến / xe', width: 'minmax(210px,1.2fr)' },
+  { id: 'tripProgress', label: 'Trạng thái xe', width: '170px' },
   { id: 'packages', label: 'Số kiện', width: '90px' },
   { id: 'actualWeight', label: 'Kg thực tế', width: '100px' },
   { id: 'cbm', label: 'CBM', width: '90px' },
   { id: 'payment', label: 'Thanh toán', width: '90px' },
+  { id: 'cod', label: 'COD', width: '115px' },
+  { id: 'collect', label: 'Phải thu khi phát', width: '135px' },
   { id: 'preparationNote', label: 'Ghi chú xử lý', width: 'minmax(200px,1.2fr)', required: true },
   { id: 'status', label: 'Trạng thái xử lý', width: 'minmax(220px,1.2fr)', required: true },
   { id: 'actions', label: 'Thao tác', width: 'minmax(190px,auto)', required: true },
 ];
-const DELIVERY_COLUMN_STORAGE_KEY = 'eco_delivery_task_columns_v1';
-const defaultDeliveryColumnIds = DELIVERY_COLUMNS.filter((column) => !['sender', 'phone', 'address', 'goods', 'sentDate'].includes(column.id)).map((column) => column.id);
+const DELIVERY_COLUMN_STORAGE_KEY = 'eco_delivery_task_columns_v2';
+const defaultDeliveryColumnIds = DELIVERY_COLUMNS.filter((column) => !['sender', 'phone', 'address', 'goods', 'sentDate', 'cod', 'collect'].includes(column.id)).map((column) => column.id);
 const printColumnIds: Partial<Record<DeliveryColumnId, InventoryColumnId>> = {
   waybill: 'waybill_code', receiver: 'receiver_info', sender: 'sender_info', phone: 'receiver_phone', address: 'receiver_address',
   goods: 'bill_info', sentDate: 'received_at', trip: 'trip_label', packages: 'package_count', actualWeight: 'weight', cbm: 'volume',
+  tripProgress: 'trip_progress', cod: 'cod_amount', collect: 'collect_amount',
   payment: 'payment_type', preparationNote: 'user_note', status: 'delivery_processing',
 };
 const canPlanHcmTask = (waybill: LastMileWaybill) => Boolean(waybill.task_id && waybill.hcm_run_eligible
@@ -69,11 +77,13 @@ const canPlanHcmTask = (waybill: LastMileWaybill) => Boolean(waybill.task_id && 
 const loadDeliveryColumnIds = (): DeliveryColumnId[] => {
   if (typeof window === 'undefined') return defaultDeliveryColumnIds;
   try {
-    const stored = localStorage.getItem(DELIVERY_COLUMN_STORAGE_KEY);
+    const current = localStorage.getItem(DELIVERY_COLUMN_STORAGE_KEY);
+    const stored = current || localStorage.getItem('eco_delivery_task_columns_v1');
     if (!stored) return defaultDeliveryColumnIds;
     const parsed = JSON.parse(stored) as DeliveryColumnId[];
     const allowed = new Set(DELIVERY_COLUMNS.map((column) => column.id));
     const selected = parsed.filter((id) => allowed.has(id));
+    if (!current && !selected.includes('tripProgress')) selected.push('tripProgress');
     for (const column of DELIVERY_COLUMNS) if (column.required && !selected.includes(column.id)) selected.push(column.id);
     return selected.length ? DELIVERY_COLUMNS.filter((column) => selected.includes(column.id)).map((column) => column.id) : defaultDeliveryColumnIds;
   } catch {
@@ -90,11 +100,12 @@ export default function NhiemVuGiaoHangPage() {
   const canSelectHcm = canDispatchDelivery(roleMask);
 
   const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState('AT_DEST_HUB,OUT_FOR_DELIVERY');
+  const [states, setStates] = useState<string[]>([]);
+  const statusFilter = (states.length ? states : stockStates).join(',');
   const [destHubId, setDestHubId] = useState(() => isManager ? '' : String(user?.hub_id || ''));
   const [originHubId, setOriginHubId] = useState('');
   const [paymentType, setPaymentType] = useState('');
-  const [preparationFilter, setPreparationFilter] = useState('');
+  const [preparationFilter, setPreparationFilter] = useState<string[]>([]);
   const [tripFilter, setTripFilter] = useState('');
   const [hubs, setHubs] = useState<HubSummary[]>([]);
   const [waybills, setWaybills] = useState<LastMileWaybill[]>([]);
@@ -120,7 +131,10 @@ export default function NhiemVuGiaoHangPage() {
   const [printOpen, setPrintOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
-  const [visibleColumnIds, setVisibleColumnIds] = useState<DeliveryColumnId[]>(loadDeliveryColumnIds);
+  const [savedColumnIds, setVisibleColumnIds] = useState<DeliveryColumnId[]>(loadDeliveryColumnIds);
+  const canViewCollections = Boolean(roleMask & (16 | MANAGER | DIRECTOR));
+  const availableColumns = DELIVERY_COLUMNS.filter(({ id }) => canViewCollections || (id !== 'cod' && id !== 'collect'));
+  const visibleColumnIds = savedColumnIds.filter(id => availableColumns.some(column => column.id === id));
   const [selectedHcmTasks, setSelectedHcmTasks] = useState<Record<string, string>>({});
   const [hcmOptions, setHcmOptions] = useState<RunOptions | null>(null);
   const [hcmLoading, setHcmLoading] = useState(false);
@@ -162,13 +176,10 @@ export default function NhiemVuGiaoHangPage() {
       });
   }, [waybills]);
   const displayedWaybills = useMemo(() => waybills.filter((waybill) => {
-    const preparation = waybill.delivery_preparation_status || 'PENDING_CONFIRMATION';
-    const processingFilter = preparation === 'READY'
-      ? waybill.delivery_assignment_type === 'CUSTOMER_PICKUP' ? 'READY_PICKUP' : 'READY_DISPATCH'
-      : preparation;
-    if (preparationFilter && processingFilter !== preparationFilter) return false;
+    if (preparationFilter.length && !preparationFilter.includes(processingGroup(waybill))) return false;
     return !tripFilter || String(waybill.trip_id || '') === tripFilter;
   }), [preparationFilter, tripFilter, waybills]);
+  const summary = useMemo(() => stockSummary(displayedWaybills), [displayedWaybills]);
   const visibleHcmTasks = displayedWaybills.filter(canPlanHcmTask);
   const allHcmSelected = visibleHcmTasks.length > 0 && visibleHcmTasks.every((waybill) => selectedHcmTasks[waybill.task_id!]);
   const hcmSelectionCount = Object.keys(selectedHcmTasks).length;
@@ -219,6 +230,10 @@ export default function NhiemVuGiaoHangPage() {
     })), false, columns.map(({ id }) => id), Object.fromEntries(columns.map(({ id, label }) => [id, label])));
     displayedWaybills.forEach((waybill, index) => {
       const status = resolveDeliveryProcessingStatus(waybill);
+      const vehicle = tripProgress(waybill);
+      payload.rows[index].trip_progress = [vehicle.title, vehicle.detail].filter(Boolean).join(' · ');
+      if (visibleColumnIds.includes('cod')) payload.rows[index].cod_amount = formatMoney(waybill.allocated_cod ?? waybill.cod_amount);
+      if (visibleColumnIds.includes('collect')) payload.rows[index].collect_amount = formatMoney(waybill.allocated_collect ?? waybill.collect_amount);
       payload.rows[index].delivery_processing = [status.title, status.detail].filter(Boolean).join(' · ');
       payload.rows[index].user_note = status.note ?? '';
     });
@@ -245,7 +260,17 @@ export default function NhiemVuGiaoHangPage() {
       const { columns, rows } = filteredListPayload();
       const { utils, writeFile } = await import('xlsx');
       const workbook = utils.book_new();
-      utils.book_append_sheet(workbook, utils.aoa_to_sheet([columns.map(({ label }) => label), ...rows.map((row) => columns.map(({ id }) => row[id]))]), 'Nhiệm vụ giao hàng');
+      const sheet = utils.aoa_to_sheet([columns.map(({ label }) => label), ...rows.map((row, index) => columns.map(({ id }) => {
+        const bill = displayedWaybills[index];
+        if (id === 'cod_amount') return Number(bill.allocated_cod ?? bill.cod_amount ?? 0);
+        if (id === 'collect_amount') return Number(bill.allocated_collect ?? bill.collect_amount ?? 0);
+        return row[id];
+      }))]);
+      columns.forEach(({ id }, column) => {
+        if (id !== 'cod_amount' && id !== 'collect_amount') return;
+        rows.forEach((_, index) => { sheet[utils.encode_cell({ r: index + 1, c: column })].z = '#,##0'; });
+      });
+      utils.book_append_sheet(workbook, sheet, 'Nhiệm vụ giao hàng');
       writeFile(workbook, 'nhiem-vu-giao-hang.xlsx', { compression: true });
     } catch {
       setActionError('Không xuất được Excel.');
@@ -343,8 +368,10 @@ export default function NhiemVuGiaoHangPage() {
     setIsSubmitting(true);
     setActionError('');
     try {
-      const body: { status: string; delivery_photo_url?: string; trip_id?: string; split_id?: string; failure_reason?: string; delivery_dispatch_version?: number } = { status };
+      const body: { status: string; delivery_photo_url?: string; trip_id?: string; split_id?: string; failure_reason?: string; delivery_run_id?: string; delivery_dispatch_version?: number } = { status };
       if (status === 'OUT_FOR_DELIVERY') body.delivery_dispatch_version = statusWaybill.delivery_dispatch?.version ?? 0;
+      const activeRun = statusWaybill.delivery_runs?.find(run => run.status === 'OUT_FOR_DELIVERY');
+      if (activeRun && status !== 'OUT_FOR_DELIVERY') body.delivery_run_id = activeRun.run_id;
       if (deliveryPhotoUrl) body.delivery_photo_url = deliveryPhotoUrl;
       if (statusWaybill.trip_id) body.trip_id = String(statusWaybill.trip_id);
       if (statusWaybill.split_id) body.split_id = String(statusWaybill.split_id);
@@ -406,7 +433,7 @@ export default function NhiemVuGiaoHangPage() {
       <div className="rounded-2xl border border-border bg-white p-4 shadow-sm">
         <h1 className="text-lg font-extrabold text-foreground">Nhiệm vụ giao hàng · Gọi hẹn và điều phối</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          Gọi hẹn và lập kế hoạch khi xe đang chạy. Khi hàng tới HUB, xác nhận bàn giao; mọi lần sửa điều phối đều có lịch sử.
+          Danh sách tồn gồm hàng sắp đến, chờ giao, đang giao và giao thất bại. Chọn Đã giao để xem lịch sử.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <div className="relative min-w-[260px] flex-1">
@@ -423,15 +450,7 @@ export default function NhiemVuGiaoHangPage() {
             && [user?.hub_id, ...(user?.hub_ids || [])].some((id) => String(id) === String(hub.id)))) && (
             <Link to="/delivery/hcm-runs" className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-[13px] font-bold text-primary"><Truck size={15} /> Chuyến giao HCM</Link>
           )}
-          <FilterSelect icon={<Truck size={15} />} value={statusFilter} onChange={setStatusFilter} label="Trạng thái">
-            <option value="AT_DEST_HUB,OUT_FOR_DELIVERY">Tất cả đơn cần giao</option>
-            <option value="IN_TRANSIT">Xe đang chạy · lập kế hoạch</option>
-            <option value="AT_DEST_HUB">Chờ phân giao</option>
-            <option value="OUT_FOR_DELIVERY">Đang giao</option>
-            <option value="DELIVERED">Đã giao</option>
-            <option value="DELIVERED,RETURNED">Đã hoàn tất · sửa điều phối / lịch sử</option>
-            <option value="IN_TRANSIT,AT_DEST_HUB,OUT_FOR_DELIVERY,DELIVERED,RETURNED">Tất cả các bước</option>
-          </FilterSelect>
+          <MultiFilter multiple icon={Truck} value={states} onValueChange={setStates} options={deliveryStates} placeholder="Tất cả đơn cần giao" searchPlaceholder="Tìm trạng thái..." />
           <FilterSelect icon={<Building2 size={15} />} value={destHubId} onChange={setDestHubId} label="HUB đến">
             <option value="">Tất cả HUB đến</option>
             {hubs.map((hub) => <option key={String(hub.id)} value={String(hub.id)}>{[hub.code, hub.name].filter(Boolean).join(' · ')}</option>)}
@@ -444,15 +463,7 @@ export default function NhiemVuGiaoHangPage() {
             <option value="">Tất cả thanh toán</option>
             <option value="PP">PP</option><option value="CC">CC</option><option value="COD">COD</option>
           </FilterSelect>
-          <FilterSelect icon={<PackageOpen size={15} />} value={preparationFilter} onChange={setPreparationFilter} label="Xử lý giao">
-            <option value="">Tất cả xử lý</option>
-            <option value="PENDING_CONFIRMATION">Chờ gọi xác nhận</option>
-            <option value="READY_PICKUP">Sẵn sàng giao · khách tới lấy</option>
-            <option value="READY_DISPATCH">Sẵn sàng giao · điều phối xe</option>
-            <option value="SCHEDULED">Lưu kho hẹn ngày</option>
-            <option value="NEEDS_ACTION">Cần xử lý</option>
-            <option value="HOLD">Lưu kho chờ xử lý</option>
-          </FilterSelect>
+          <MultiFilter multiple icon={PackageOpen} value={preparationFilter} onValueChange={setPreparationFilter} options={processingOptions} placeholder="Tất cả xử lý" searchPlaceholder="Tìm cách xử lý..." />
           <FilterSelect icon={<Truck size={15} />} value={tripFilter} onChange={setTripFilter} label="Chuyến xe">
             <option value="">Tất cả chuyến / xe</option>
             {tripFilterOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -461,7 +472,7 @@ export default function NhiemVuGiaoHangPage() {
             <button type="button" onClick={() => setColumnMenuOpen((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-white px-3 text-[12px] font-extrabold text-foreground hover:bg-muted"><Columns3 size={15}/>Cột</button>
             {columnMenuOpen && <div className="absolute right-0 top-11 z-30 w-56 rounded-xl border border-border bg-white p-2 shadow-xl">
               <p className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-wide text-muted-foreground">Cột hiển thị</p>
-              {DELIVERY_COLUMNS.map((column) => <label key={column.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] font-bold text-foreground hover:bg-muted/60">
+              {availableColumns.map((column) => <label key={column.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] font-bold text-foreground hover:bg-muted/60">
                 <input type="checkbox" checked={visibleColumnIds.includes(column.id)} disabled={column.required} onChange={() => toggleColumn(column)} className="h-4 w-4 rounded border-border text-primary" />
                 {column.label}
               </label>)}
@@ -493,6 +504,13 @@ export default function NhiemVuGiaoHangPage() {
         )}
       </div>
 
+      {!loading && !error && <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-border bg-primary/5 px-4 py-2 text-xs font-bold tabular-nums">
+        <span className="text-muted-foreground">Theo bộ lọc</span>
+        <span>{summary.bills.toLocaleString('vi-VN')} bill</span>
+        <span>{summary.packages.toLocaleString('vi-VN')} kiện</span>
+        <span>{summary.kg.toLocaleString('vi-VN', { maximumFractionDigits: 3 })} kg</span>
+        <span>{summary.volume.toLocaleString('vi-VN', { maximumFractionDigits: 4 })} m³</span>
+      </div>}
       {loading ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-[13px] font-bold text-muted-foreground">
           <Loader2 className="animate-spin text-primary" size={20} />
@@ -550,6 +568,7 @@ export default function NhiemVuGiaoHangPage() {
               && ['IN_TRANSIT', 'AT_DEST_HUB', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED'].includes(status);
             const planning = isDeliveryPlanningState(status);
             const processing = resolveDeliveryProcessingStatus(waybill);
+            const vehicle = tripProgress(waybill);
             const processingToneClass = {
               slate: 'text-slate-700',
               blue: 'text-blue-700',
@@ -631,10 +650,17 @@ export default function NhiemVuGiaoHangPage() {
                   {waybill.trip?.departure_time && <p className="mt-1 font-bold text-blue-700">Khởi hành {new Date(waybill.trip.departure_time).toLocaleString('vi-VN')}</p>}
                 </div>
                 )}
-                {visibleColumnIds.includes('packages') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Số kiện:</span>{waybill.trip_package_count ?? waybill.package_count ?? '—'}</div>}
+                {visibleColumnIds.includes('tripProgress') && <div className="text-[11px]">
+                  <span className="mr-1 text-muted-foreground xl:hidden">Trạng thái xe:</span>
+                  <strong className={vehicle.title === 'Đã đến HUB' ? 'text-emerald-700' : 'text-blue-700'}>{vehicle.title}</strong>
+                  {vehicle.detail && <p className="mt-1 font-semibold text-slate-600">{vehicle.detail}</p>}
+                </div>}
+                {visibleColumnIds.includes('packages') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Số kiện:</span>{waybill.trip_package_count ?? waybill.package_count ?? '—'}{waybill.trip_package_count && waybill.order_total_packages && waybill.trip_package_count < waybill.order_total_packages ? '/' + waybill.order_total_packages : ''}</div>}
                 {visibleColumnIds.includes('actualWeight') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">Kg thực tế:</span>{Number(waybill.actual_weight ?? waybill.weight ?? 0).toLocaleString('vi-VN')} kg</div>}
                 {visibleColumnIds.includes('cbm') && <div className="text-[11px] font-extrabold"><span className="mr-1 text-muted-foreground xl:hidden">CBM:</span>{Number(waybill.the_tich_m3 ?? 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 })}</div>}
                 {visibleColumnIds.includes('payment') && <div className="text-[11px] font-bold text-muted-foreground"><span className="mr-1 xl:hidden">Thanh toán:</span>{waybill.payment_type || '—'}</div>}
+                {visibleColumnIds.includes('cod') && <div className="text-[11px] font-bold tabular-nums"><span className="mr-1 text-muted-foreground xl:hidden">COD:</span>{formatMoney(waybill.allocated_cod ?? waybill.cod_amount)}</div>}
+                {visibleColumnIds.includes('collect') && <div className="text-[11px] font-bold tabular-nums"><span className="mr-1 text-muted-foreground xl:hidden">Phải thu khi phát:</span>{formatMoney(waybill.allocated_collect ?? waybill.collect_amount)}</div>}
                 {visibleColumnIds.includes('preparationNote') && (
                 <div className="min-w-0 text-[11px]">
                   <span className="mr-1 font-bold text-muted-foreground xl:hidden">Ghi chú xử lý:</span>
@@ -646,7 +672,7 @@ export default function NhiemVuGiaoHangPage() {
                 {visibleColumnIds.includes('status') && (
                 <div className="min-w-0 text-[11px]">
                   <p className={clsx('font-extrabold', processingToneClass)} title={[processing.title, processing.detail].filter(Boolean).join(' · ')}>{processing.title}</p>
-                  {processing.detail && <p className="mt-1 font-bold text-muted-foreground" title={processing.detail}>{processing.detail}</p>}
+                  {processing.detail && <p className="mt-1 whitespace-pre-line font-bold text-muted-foreground" title={processing.detail}>{processing.detail}</p>}
                   {waybill.last_delivery_failure_reason && <p className="mt-1 truncate font-bold text-red-700" title={waybill.last_delivery_failure_reason}>Thất bại: {waybill.last_delivery_failure_reason}</p>}
                 </div>
                 )}

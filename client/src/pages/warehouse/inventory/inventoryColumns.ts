@@ -56,13 +56,28 @@ export function resolveInventoryTripStatusLabel(trip: InventoryTripHistoryItem):
   return resolveTripStatusLabel(trip.status);
 }
 
+const arrivalFormat = new Intl.DateTimeFormat('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+export function inventoryTripArrival(trip: InventoryTripHistoryItem) {
+  const arrived = trip.status === 'ARRIVED' || trip.status === 'COMPLETED';
+  if (!arrived && trip.status !== 'IN_TRANSIT') return '';
+  const time = arrived ? trip.arrival_time : trip.expected_arrival_time || trip.arrival_time;
+  if (!time || !Number.isFinite(Date.parse(time))) return '';
+  return (arrived ? 'Đã đến HUB · ' : 'Dự kiến đến ') + arrivalFormat.format(new Date(time));
+}
+
 export function formatInventoryTripHistoryLine(trip: InventoryTripHistoryItem): string {
   const parts = [
     `${Number(trip.package_count || 0).toLocaleString('vi-VN')} kiện`,
     trip.trip_id ? `Chuyến #${trip.trip_id}` : 'Chưa có chuyến',
     trip.license_plate ? `BKS ${trip.license_plate}` : null,
+    trip.carrier_label ? 'NCC ' + trip.carrier_label : null,
     trip.departure_time ? formatInventoryDate(trip.departure_time, { short: true }) : null,
-    resolveInventoryTripStatusLabel(trip),
+    trip.status === 'ARRIVED' && inventoryTripArrival(trip) ? null : resolveInventoryTripStatusLabel(trip),
+    inventoryTripArrival(trip),
   ];
   return parts.filter(Boolean).join(' · ');
 }
@@ -181,6 +196,8 @@ export type InventoryColumnId =
   | 'order_status'
   | 'warehouse_intake'
   | 'delivery_processing'
+  | 'trip_progress'
+  | 'collect_amount'
   | 'billing_unit'
   | 'billing_qty_detail'
   | 'unit_price'
@@ -676,6 +693,9 @@ export function resolvePrintColumnIds(visibleColumnIds: InventoryColumnId[]): In
       .filter((col) => col.id !== 'actions')
       .map((col) => col.id),
   );
+  // Extra print fields used by the delivery task list only.
+  printable.add('trip_progress');
+  printable.add('collect_amount');
   const selected = visibleColumnIds.filter(
     (id, index) => printable.has(id) && visibleColumnIds.indexOf(id) === index,
   );
@@ -855,6 +875,11 @@ export function resolveBillingQtyDetail(waybill: WaybillInventoryItem): string {
 
 export function resolveOrderStatusBadge(waybill: WaybillInventoryItem) {
   const status = String(waybill.current_state || waybill.status || '').toUpperCase();
+  const delivered = waybill.delivered_packages ?? 0;
+  const total = Number(waybill.order_total_packages ?? waybill.package_count);
+  if (delivered > 0 && delivered < total && !['CANCELLED', 'DELIVERED'].includes(status)) {
+    return { label: 'Phát một phần · ' + delivered + '/' + total, className: 'bg-amber-50 text-amber-800 border-amber-200' };
+  }
   if (status === 'RECEIVED') {
     return { label: 'Đơn cần lấy', className: 'bg-blue-50 text-blue-800 border-blue-200' };
   }

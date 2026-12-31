@@ -203,9 +203,9 @@ export function buildWaybillPrintData(
   const pricingVisible = showPricing || receiverPays;
   const storedPayment = parseAmountInput(parseNoteField(note, 'thanh_toan'));
   const calculatedCollection = cod + totalFreight;
-  const totalToCollect = receiverPays
-    ? calculatedCollection || storedPayment
-    : cod;
+  const totalToCollect = waybill.collect_amount != null
+    ? Number(waybill.collect_amount)
+    : receiverPays ? calculatedCollection || storedPayment : cod;
   const createdAt = waybill.received_at || (waybill as { created_at?: string }).created_at;
   const sentAt = waybill.sent_date || parseNoteField(note, 'ngay_gui') || createdAt;
 

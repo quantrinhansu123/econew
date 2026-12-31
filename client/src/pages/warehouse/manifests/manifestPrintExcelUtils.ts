@@ -49,6 +49,7 @@ const COLUMN_WIDTHS: Partial<Record<DispatchPrintColumnId, number>> = {
   ngayHoanThanh: 15,
   keHoach: 20,
   tangHaThuKhach: 15,
+  phaiThuKhiPhat: 19,
   cuoc: 15,
   laiXeThuHo: 16,
   bcThuHo: 15,
@@ -127,6 +128,7 @@ function resolveColumnValue(
   const meta = getDispatchSheetColumnMeta(columnId);
   if (!meta.fieldKey) return '';
   const value = getDispatchCellValue(rows, link, key, meta.fieldKey);
+  if (columnId === 'phaiThuKhiPhat' || columnId === 'tangHaThuKhach') return value ? Number(value) : '';
   if (meta.money) return value ? parseAmountInput(value) : '';
   if (columnId === 'kg' || columnId === 'm3') return toDecimal(value);
   return value;
@@ -256,6 +258,12 @@ export function buildManifestPrintExcelWorkbook(
     plannedRows.push({ values: ['BẢNG KÊ PHÁT HÀNG ECO'], kind: 'title' });
     merges.push({ s: { r: titleRowIndex, c: 0 }, e: { r: titleRowIndex, c: lastColumnIndex } });
 
+    const note = (manifest.manifest_note ?? manifest.note)?.trim();
+    if (note) {
+      const index = plannedRows.length;
+      plannedRows.push({ values: ['Ghi chú bảng kê: ' + note], kind: 'meta' });
+      merges.push({ s: { r: index, c: 0 }, e: { r: index, c: lastColumnIndex } });
+    }
     buildMetaRows(manifest, group).forEach((metaValues) => {
       const rowIndex = plannedRows.length;
       const values = Array<ExcelCellValue>(visibleColumnIds.length).fill('');
@@ -286,6 +294,7 @@ export function buildManifestPrintExcelWorkbook(
       values: visibleColumnIds.map((columnId) => {
         if (columnId === 'viTriHang') return 'TỔNG';
         if (columnId === 'soLuong') return `${totals.soLuong}\n${totals.unitLabel}`;
+        if (columnId === 'phaiThuKhiPhat') return totals.collect || '';
         if (columnId === 'tangHaThuKhach') return totals.cod || '';
         if (columnId === 'kg') return totals.kg || '';
         if (columnId === 'm3') return totals.m3 || '';

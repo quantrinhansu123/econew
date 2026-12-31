@@ -170,6 +170,7 @@ function mapItemToDispatchRow(item: LoadPlanningBoardItem, showPricing: boolean)
     ngayHoanThanh: resolveCompletionDate(item),
     keHoach: destinationInstruction(route.destination),
     tangHaThuKhach: formatDispatchMoney(cod),
+    phaiThuKhiPhat: formatDispatchMoney(Number(extra(item, 'allocated_collect') ?? 0)),
     cuoc: showPricing ? formatDispatchMoney(freight) : '',
     laiXeThuHo: '',
     bcThuHo: '',
@@ -189,6 +190,7 @@ function buildGroupTotals(rows: DispatchPrintRow[], showPricing: boolean): Dispa
   return rows.reduce(
     (acc, row) => ({
       soLuong: acc.soLuong + (Number(row.soLuong) || 0),
+      phaiThuKhiPhat: acc.phaiThuKhiPhat + Number((row.phaiThuKhiPhat || '').replace(/[.,]/g, '')),
       tangHaThuKhach:
         acc.tangHaThuKhach +
         Number(String(row.tangHaThuKhach).replace(/\./g, '').replace(/,/g, '') || 0),
@@ -198,7 +200,7 @@ function buildGroupTotals(rows: DispatchPrintRow[], showPricing: boolean): Dispa
       kg: acc.kg + (Number(row.kg) || 0),
       m3: acc.m3 + (Number(row.m3) || 0),
     }),
-    { soLuong: 0, tangHaThuKhach: 0, cuoc: 0, kg: 0, m3: 0 },
+    { soLuong: 0, tangHaThuKhach: 0, phaiThuKhiPhat: 0, cuoc: 0, kg: 0, m3: 0 },
   );
 }
 
@@ -304,7 +306,8 @@ export function mapStackOntoTruckToPrintPayload(
       const pkg = Number(row.package_count) || 0;
       const totalPkg = Math.max(1, Number(waybill?.order_total_packages ?? waybill?.package_count ?? pkg));
       const freightTotal = Number(waybill?.allocated_freight ?? waybill?.freight_amount ?? waybill?.cost_amount ?? 0);
-      const codTotal = Number(waybill?.allocated_cod ?? waybill?.cod_amount ?? 0);
+      const codTotal = Number(waybill?.cod_amount ?? waybill?.allocated_cod ?? 0);
+      const collectTotal = Number(waybill?.collect_amount ?? waybill?.allocated_collect ?? 0);
 
       return {
         viTriHang: row.loading_position || String(index + 1),
@@ -331,6 +334,7 @@ export function mapStackOntoTruckToPrintPayload(
           : '',
         keHoach: row.delivery_instruction || destinationInstruction(route.destination),
         tangHaThuKhach: formatDispatchMoney(allocateByPackages(codTotal, pkg, totalPkg)),
+        phaiThuKhiPhat: formatDispatchMoney(allocateByPackages(collectTotal, pkg, totalPkg)),
         cuoc: showPricing ? formatDispatchMoney(allocateByPackages(freightTotal, pkg, totalPkg)) : '',
         laiXeThuHo: '',
         bcThuHo: '',

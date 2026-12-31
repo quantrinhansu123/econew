@@ -39,6 +39,8 @@ export interface InventoryTripHistoryItem {
 }
 
 export interface WaybillInventoryItem {
+  delivered_packages?: number;
+  delivery_runs?: import('../../delivery/last-mile/deliveryProcessingStatus').DeliveryRunSummary[];
   cargo_items?: CargoItem[] | null;
   remaining_cargo_items?: CargoItem[];
   bill_cargo_description?: string | null;
@@ -146,6 +148,8 @@ export interface WaybillInventoryItem {
   split_note?: string | null;
   allocated_freight?: number | null;
   allocated_cod?: number | null;
+  allocated_collect?: number | null;
+  collect_amount?: number | null;
   customer_payment_status?: CustomerPaymentStatus;
   customer_payment_note?: string | null;
   delivery_photo_url?: string | null;

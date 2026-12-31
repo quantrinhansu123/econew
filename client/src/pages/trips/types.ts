@@ -7,6 +7,8 @@ export interface TruckSummary { id?: string | number | null; license_plate?: str
 export interface ManifestSummary { id?: string | number | null; manifest_code?: string | null; seal_code?: string | null; status?: string | null; origin_hub_id?: string | number | null; dest_hub_id?: string | number | null; origin_hub?: HubSummary | null; dest_hub?: HubSummary | null; }
 
 export interface WaybillSummary {
+  allocated_cod?: number | null;
+  allocated_collect?: number | null;
   id?: string | number;
   loading_position?: number | string | null;
   package_count?: number | string | null;

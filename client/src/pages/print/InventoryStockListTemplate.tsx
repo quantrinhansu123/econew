@@ -9,7 +9,7 @@ interface Props {
 
 export default function InventoryStockListTemplate({ data }: Props) {
   const { columns, rows, totals } = data;
-  const numericCols = new Set(['package_count', 'weight', 'volumetric_weight', 'volume', 'cod_amount', 'unit_price', 'transit_fee', 'thu_ho_khach', 'surcharge', 'total_amount', 'freight']);
+  const numericCols = new Set(['package_count', 'weight', 'volumetric_weight', 'volume', 'cod_amount', 'collect_amount', 'unit_price', 'transit_fee', 'thu_ho_khach', 'surcharge', 'total_amount', 'freight']);
   const visibleIds = new Set(columns.map((col) => col.id));
   const totalLabelCol =
     columns.find((col) => col.id === 'customer_name')?.id

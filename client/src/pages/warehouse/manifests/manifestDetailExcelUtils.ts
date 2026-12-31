@@ -4,7 +4,7 @@ import { formatDispatchShortDate } from './manifestDispatchDefaults';
 
 type ManifestExcelWaybill = ManifestWaybill & Record<string, unknown>;
 
-const headers = ['Vị trí hàng', 'Ngày gửi', 'Mã Tỉnh', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
+const headers = ['Vị trí hàng', 'Ngày gửi', 'Mã Tỉnh', 'Tên CTY', 'DV', 'Nội dung bill', 'Nội dung đi thực tế', 'Nơi Trả', 'Số Lượng', '', '', 'Ghi chú', 'kế hoạch', 'COD', 'Phải thu khi phát', 'Lái xe thu hộ', 'BC thu  hộ', 'Mã Bill', 'Ghi chú'];
 const cell = (value: unknown) => (value == null || value === '' ? '' : value);
 const first = (waybill: ManifestExcelWaybill, keys: string[]) => keys.map((key) => waybill[key]).find((value) => value != null && value !== '') ?? '';
 
@@ -32,7 +32,9 @@ export function buildManifestDetailExcelRows(manifest: LoadPlanningManifest) {
     cell(first(waybill, ['dia_chi', 'address'])),
     cell(first(waybill, ['ghi_chu_hang', 'split_note', 'note', 'notes'])),
     cell(first(waybill, ['ke_hoach', 'plan_note', 'loading_plan'])),
-    cell(first(waybill, ['lai_xe_thu_ho', 'driver_collect_amount', 'allocated_cod', 'cod_amount'])),
+    cell(waybill.allocated_cod ?? waybill.cod_amount),
+    cell(waybill.allocated_collect ?? waybill.collect_amount),
+    cell(first(waybill, ['lai_xe_thu_ho', 'driver_collect_amount'])),
     cell(first(waybill, ['bc_thu_ho', 'hub_collect_amount', 'allocated_freight', 'cost_amount', 'freight_amount'])),
     cell(first(waybill, ['ma_bill', 'waybill_code', 'code'])),
     cell(first(waybill, ['ghi_chu', 'manifest_note', 'delivery_note'])),

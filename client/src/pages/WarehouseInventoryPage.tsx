@@ -60,6 +60,7 @@ import {
   resolveUnitPrice,
   resolveTransitFee,
   resolveInventoryTripStatusLabel,
+  inventoryTripArrival,
   resolveDeliveryStaff,
   resolveDeliveryProcessingPresentation,
   resolvePaymentMethod,
@@ -1584,6 +1585,7 @@ function InventoryRow({
               <div className="space-y-1.5">
                 {waybill.trip_history.map((trip, index) => {
                   const normalizedStatus = String(trip.status || '').toUpperCase();
+                  const arrival = inventoryTripArrival(trip);
                   const hasTripTarget = Boolean(trip.manifest_id || trip.trip_id);
                   return (
                     <button
@@ -1601,6 +1603,7 @@ function InventoryRow({
                         {Number(trip.package_count || 0).toLocaleString('vi-VN')} kiện
                         {trip.trip_id ? ` · Chuyến #${trip.trip_id}` : ''}
                         {trip.license_plate ? ` · BKS ${trip.license_plate}` : ''}
+                        {trip.carrier_label ? ` · NCC ${trip.carrier_label}` : ''}
                         {trip.departure_time ? ` · ${formatInventoryDate(trip.departure_time, { short: true })}` : ''}
                       </p>
                       <span className={clsx(
@@ -1611,8 +1614,9 @@ function InventoryRow({
                         normalizedStatus === 'CANCELLED' && 'border-red-200 bg-red-50 text-red-700',
                         (!normalizedStatus || normalizedStatus === 'PLANNED') && 'border-amber-200 bg-amber-50 text-amber-700',
                       )}>
-                        {resolveInventoryTripStatusLabel(trip)}
+                        {normalizedStatus === 'ARRIVED' && arrival ? arrival : resolveInventoryTripStatusLabel(trip)}
                       </span>
+                      {arrival && normalizedStatus !== 'ARRIVED' && <span className="ml-1 font-semibold text-slate-700">{arrival}</span>}
                     </button>
                   );
                 })}
@@ -1704,7 +1708,7 @@ function InventoryRow({
             <span className={clsx('inline-flex rounded-full border px-2 py-0.5 text-[11px] font-extrabold', toneClass)}>
               {processing.title}
             </span>
-            {processing.detail && <p className="mt-1 whitespace-normal text-[11px] font-semibold text-slate-700">{processing.detail}</p>}
+            {processing.detail && <p className="mt-1 whitespace-pre-line text-[11px] font-semibold text-slate-700">{processing.detail}</p>}
             {processing.note && <p className="mt-1 whitespace-normal text-[11px] text-muted-foreground">Ghi chú: {processing.note}</p>}
           </td>
         );

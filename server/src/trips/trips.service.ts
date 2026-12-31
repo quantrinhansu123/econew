@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, EntityManager, In, Not, Repository } from 'typeorm';
-import { PaymentType, TripStatus, VendorTripPaymentStatus, WaybillState } from '../common/enums';
+import { allocatedAmount, collectionDue } from '../finance/cod-collection-sql';
+import { TripStatus, VendorTripPaymentStatus, WaybillState } from '../common/enums';
 import { clampPaginationLimit } from '../common/pagination';
 import { Roles, isManager } from '../common/roles';
 import { getAssignedHubIds } from '../common/user-hub-scope';
@@ -1031,7 +1032,7 @@ export class TripsService {
         row.loaded_at = row.loaded_at ?? now;
 
         if (item.package_count !== undefined) {
-          const waybill = await waybillsRepository.findOne({ where: { id: String(item.waybill_id) } });
+          const waybill = await waybillsRepository.findOne({ where: { id: String(item.waybill_id) }, ...(manager ? { lock: { mode: 'pessimistic_write' as const } } : {}) });
           if (!waybill) throw new NotFoundException(`Waybill ${item.waybill_id} not found`);
           const splits = await waybillSplitsRepository.find({ where: { waybill_id: String(item.waybill_id) } });
           const tripSplits = splits.filter((split) => String(split.trip_id) === String(trip.id));
@@ -1045,16 +1046,20 @@ export class TripsService {
             throw new BadRequestException(`Waybill ${item.waybill_id} can carry at most ${maxForTrip} packages on this trip`);
           }
 
-          tripSplits[0].package_count = item.package_count;
-          tripSplits[0].loading_position = item.loading_position;
-          await waybillSplitsRepository.save(tripSplits[0]);
-          if (tripSplits.length > 1) {
-            await waybillSplitsRepository.delete({ id: In(tripSplits.slice(1).map((split) => split.id)) });
+          const sameQuantity = tripSplits.reduce((sum, part) => sum + Number(part.package_count), 0) === item.package_count;
+          if (!sameQuantity && (tripSplits.length > 1 || tripSplits.some(part => part.delivery_dispatch ||
+            [WaybillSplitLoadStatus.OUT_FOR_DELIVERY, WaybillSplitLoadStatus.DELIVERED, WaybillSplitLoadStatus.RETURNED].includes(part.load_status)))) {
+            throw new ConflictException('Đơn đã tách hoặc bàn giao. Không thể đổi tổng kiện từ bảng kê đường trục.');
+          }
+          for (const part of tripSplits) {
+            if (!sameQuantity) part.package_count = item.package_count;
+            part.loading_position = item.loading_position;
+            await waybillSplitsRepository.save(part);
           }
 
           row.dispatch_fields = { ...(row.dispatch_fields ?? {}), so_luong: String(item.package_count) };
           const totalAllocated = allocatedElsewhere + item.package_count;
-          if (totalAllocated < totalPackages) {
+          if (!sameQuantity && totalAllocated < totalPackages) {
             waybill.current_state = WaybillState.IN_WAREHOUSE;
             waybill.current_hub_id = String(trip.start_hub_id ?? waybill.origin_hub_id);
           }
@@ -1274,15 +1279,21 @@ export class TripsService {
       const totalWeight = Math.max(0, Number(waybill.weight ?? 0) || 0);
       const totalVolume = Math.max(0, Number(waybill.the_tich_m3 ?? 0) || 0);
       let allocatedRevenue = 0;
-      let allocatedCollect = 0;
+      let priorPackages = 0;
+      const collectBySplit = new Map<string, number>();
+      // Match the per-trip rounding used by manifests, without changing revenue order.
+      for (const split of [...assignedSplits].sort((a, b) =>
+        String(a.trip_id).localeCompare(String(b.trip_id), 'en', { numeric: true }))) {
+        collectBySplit.set(split.id, allocatedAmount(totalCollect, split.package_count, allocationDenominator, priorPackages));
+        priorPackages += split.package_count;
+      }
 
       assignedSplits.forEach((split, index) => {
         const packageCount = Math.max(0, Number(split.package_count ?? 0));
         const isLast = index === assignedSplits.length - 1;
         const revenue = allocateInteger(totalRevenue, packageCount, isLast, allocatedRevenue);
-        const collect = allocateInteger(totalCollect, packageCount, isLast, allocatedCollect);
+        const collect = collectBySplit.get(split.id) ?? 0;
         allocatedRevenue += revenue;
-        allocatedCollect += collect;
         allocationBySplitId.set(String(split.id), {
           planned_total_weight: (totalWeight * packageCount) / allocationDenominator,
           planned_total_volume: (totalVolume * packageCount) / allocationDenominator,
@@ -1378,13 +1389,7 @@ export class TripsService {
   }
 
   private calcWaybillCollectAmount(waybill: WaybillEntity): number {
-    const cod = Number(waybill.cod_amount ?? 0) || 0;
-    const cc = Number((waybill as WaybillEntity & { cc_amount?: string | number | null }).cc_amount ?? 0) || 0;
-    if (cc || cod) return cc + cod;
-    if (waybill.payment_type === PaymentType.CC) {
-      return Number(waybill.freight_amount ?? waybill.cost_amount ?? 0) || 0;
-    }
-    return cod;
+    return collectionDue(waybill);
   }
 
   private async setTruckStatus(truckId: string | null, status: TruckStatus, manager?: EntityManager): Promise<void> {

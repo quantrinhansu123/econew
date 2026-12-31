@@ -106,3 +106,20 @@ describe('deleting an HCM delivery run', () => {
     expect(manager.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE delivery_run'), expect.anything());
   });
 });
+
+describe('HCM manifest notes', () => {
+  it('saves a trimmed note on a departed run and permits clearing it', async () => {
+    const { service, manager } = setup();
+    await service.update('16', { manifest_note: '  Giao trước 9h  ' }, director);
+    await service.update('16', { manifest_note: '  ' }, director);
+    const update = 'UPDATE delivery_runs SET manifest_note = $2 WHERE id = $1';
+    expect(manager.query).toHaveBeenCalledWith(update, ['16', 'Giao trước 9h']);
+    expect(manager.query).toHaveBeenCalledWith(update, ['16', null]);
+  });
+
+  it('does not allow an accountant to edit dispatch instructions', async () => {
+    const { service } = setup();
+    await expect(service.update('16', { manifest_note: 'Ghi chú' },
+      { id: '3', role_mask: Roles.ACCOUNTANT, hub_id: '2' } as UserEntity)).rejects.toThrow('Cần quyền Điều phối');
+  });
+});

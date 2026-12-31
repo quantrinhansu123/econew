@@ -96,3 +96,23 @@ describe('manifest print Excel workbook', () => {
     expect(reopened.Sheets['Bang ke phat hang'].A2.v).toContain('Bưu cục Hà Nội');
   });
 });
+
+it.each([{ manifest_note: 'Liên hệ trước khi phát' }, { note: 'Liên hệ trước khi phát' }])(
+  'prints dispatch instructions, actual COD and collection amounts for %o', (notes) => {
+  const manifest: LoadPlanningManifest = {
+    id: '333', ...notes, manifest_waybills: [{
+      waybill_id: 12, dispatch_fields: { cod: '999', collect_amount: 42 },
+      waybill: { id: 12, waybill_code: 'ECOHAN112467', allocated_cod: 63848000, allocated_collect: 65848000 },
+    }],
+  };
+  const links = normalizeManifestPrintLinks(manifest);
+  const workbook = buildManifestPrintExcelWorkbook(manifest, groupManifestPrintLinksByDestination(manifest, links),
+    buildManifestPrintRows(links), ['viTriHang', 'maBill', 'tangHaThuKhach', 'phaiThuKhiPhat']);
+  const sheet = read(write(workbook!, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' }).Sheets['Bang ke phat hang'];
+  expect(sheet.A2.v).toContain('Liên hệ trước khi phát');
+  expect(sheet.D5.v).toBe('Phải thu khi phát');
+  expect(sheet.C6.v).toBe(63848000);
+  expect(sheet.D6.v).toBe(65848000);
+  expect(sheet.C7.v).toBe(63848000);
+  expect(sheet.D7.v).toBe(65848000);
+});
