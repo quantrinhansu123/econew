@@ -81,6 +81,27 @@ describe('StaffMemberService', () => {
     );
   });
 
+  it.each([
+    ['', 'https://chamcongeco.huybipttv.workers.dev'],
+    ['https://clock.example.test/', 'https://clock.example.test'],
+  ])('sends a single-use enrollment ticket to the selected attendance service (%s)', async (url, expected) => {
+    const previous = process.env.ATTENDANCE_API_URL;
+    process.env.ATTENDANCE_API_URL = url;
+    const request = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    try {
+      const image = { size: 1, buffer: Buffer.from([1]), mimetype: 'image/jpeg' } as Express.Multer.File;
+      await service.enroll('1', [image], 'true', { id: '2' } as any);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(expected + '/api/eco/face', expect.objectContaining({
+        method: 'POST', redirect: 'error', headers: { 'X-Eco-Ticket': expect.stringMatching(/^[0-9a-f]{64}$/) },
+      }));
+    } finally {
+      request.mockRestore();
+      if (previous === undefined) delete process.env.ATTENDANCE_API_URL;
+      else process.env.ATTENDANCE_API_URL = previous;
+    }
+  });
+
   it('uses approved AI days instead of adding manual hours and retains salary overrides', async () => {
     const staff = { id: '1', hire_date: '2026-11-01', standard_work_days: 26, base_salary: '2600000', overtime_hourly_rate: 50000 };
     const manual = [{ staff_member_id:'1', work_date:'2026-11-01', work_days:1, overtime_hours:2 }];

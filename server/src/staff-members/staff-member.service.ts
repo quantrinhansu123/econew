@@ -118,7 +118,7 @@ export class StaffMemberService {
     for (const file of files) {
       body.append('image', new Blob([new Uint8Array(file.buffer)],{type:file.mimetype}),file.mimetype==='image/png'?'face.png':'face.jpg');
     }
-    const base = process.env.ATTENDANCE_API_URL || 'https://chamcongeconewai.onrender.com';
+    const base = process.env.ATTENDANCE_API_URL?.trim().replace(/\/+$/, '') || 'https://chamcongeco.huybipttv.workers.dev';
     const response = await fetch(base + '/api/eco/face', {
       method:'POST', body, redirect:'error', headers:{'X-Eco-Ticket':ticket}, signal:AbortSignal.timeout(60000),
     }).catch(() => {throw new BadGatewayException('Không kết nối được máy chủ chấm công.');});
